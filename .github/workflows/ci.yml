@@ -74,24 +74,32 @@ jobs:
       - name: Build the solution
         run: dotnet build SecApperFolderLocker.sln -c Release
 
-      # The desktop cloud tests run against a real API: in-memory MongoDB, local storage, dev sign-in.
-      - name: Start a local Secapper API for the desktop end-to-end tests
-        shell: pwsh
-        run: |
-          cd server
-          npm ci
-          $env:PORT = '8091'
-          Start-Process -FilePath npm.cmd -ArgumentList 'run','dev:local' -RedirectStandardOutput ../server.log -RedirectStandardError ../server.err.log
-          for ($i = 0; $i -lt 90; $i++) {
-            try { Invoke-RestMethod http://localhost:8091/v1/health | Out-Null; Write-Output 'API is up'; exit 0 } catch { Start-Sleep -Seconds 2 }
-          }
-          Get-Content ../server.log, ../server.err.log
-          exit 1
+      - name: Install server dependencies
+        working-directory: server
+        run: npm ci
 
-      - name: Run tests
+      # The desktop cloud tests run against a real API: in-memory MongoDB, local storage, dev sign-in.
+      # The API is started in the same step as the tests, because Windows runners stop a step's
+      # background processes when that step ends.
+      - name: Run tests (with a local Secapper API)
+        shell: pwsh
         env:
+          PORT: '8091'
           SECAPPER_TEST_API_URL: http://localhost:8091
-        run: dotnet test SecApperFolderLocker.sln -c Release --no-build --logger "trx;LogFileName=results.trx"
+        run: |
+          $api = Start-Process -FilePath npm.cmd -ArgumentList 'run','dev:local' -WorkingDirectory server -PassThru `
+            -RedirectStandardOutput server.log -RedirectStandardError server.err.log
+          $up = $false
+          for ($i = 0; $i -lt 90 -and -not $up; $i++) {
+            try { Invoke-RestMethod http://localhost:8091/v1/health | Out-Null; $up = $true } catch { Start-Sleep -Seconds 2 }
+          }
+          if (-not $up) { Get-Content server.log, server.err.log; exit 1 }
+          Write-Output 'API is up'
+          dotnet test SecApperFolderLocker.sln -c Release --no-build --logger "trx;LogFileName=results.trx"
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { Get-Content server.log, server.err.log -Tail 40 }
+          Stop-Process -Id $api.Id -Force -ErrorAction SilentlyContinue
+          exit $code
 
       - name: Report failed tests
         if: failure()

@@ -131,22 +131,23 @@ public class ExplorerIntegrationService : IExplorerIntegrationService
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, true);
-            if (key != null)
+            if (enabled)
             {
-                if (enabled)
-                {
-                    string exePath = Process.GetCurrentProcess().MainModule?.FileName 
-                                     ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SecApper.FolderLocker.exe");
-                    key.SetValue(RunValueName, $"\"{exePath}\" --background");
-                }
-                else
-                {
-                    key.DeleteValue(RunValueName, false);
-                }
+                // A new Windows profile may not have the Run key yet, so create it when needed.
+                using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath, true);
+                if (key == null) return false;
+                string exePath = Process.GetCurrentProcess().MainModule?.FileName
+                                 ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SecApper.FolderLocker.exe");
+                key.SetValue(RunValueName, $"\"{exePath}\" --background");
                 return true;
             }
-            return false;
+
+            // No Run key means there is nothing to remove.
+            using (var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, true))
+            {
+                key?.DeleteValue(RunValueName, false);
+            }
+            return true;
         }
         catch
         {

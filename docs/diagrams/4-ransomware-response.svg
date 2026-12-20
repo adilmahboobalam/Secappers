@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" font-family="Segoe UI, Arial, sans-serif">
+  <title>Secapper — ransomware response</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .t{font-size:16px;font-weight:600;fill:#0f172a;text-anchor:middle}
+      .s{font-size:12.5px;fill:#475569;text-anchor:middle}
+      .line{stroke:#475569;stroke-width:2;fill:none;marker-end:url(#a)}
+    </style>
+  </defs>
+  <rect width="960" height="400" fill="#ffffff"/>
+  <text x="480" y="38" font-size="24" font-weight="700" fill="#0f172a" text-anchor="middle">Ransomware Response</text>
+
+  <rect x="20" y="90" width="160" height="130" rx="12" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+  <text class="t" x="100" y="128">☣ Attack</text>
+  <text class="s" x="100" y="154">Malware starts renaming</text>
+  <text class="s" x="100" y="172">and encrypting files</text>
+
+  <rect x="210" y="90" width="160" height="130" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text class="t" x="290" y="128">🔍 Detect</text>
+  <text class="s" x="290" y="154">File watcher + rules</text>
+  <text class="s" x="290" y="172">+ AI classifier score</text>
+  <text class="s" x="290" y="190">the activity every second</text>
+
+  <rect x="400" y="90" width="160" height="130" rx="12" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+  <text class="t" x="480" y="128">🔒 Contain</text>
+  <text class="s" x="480" y="154">Lock every unlocked folder</text>
+  <text class="s" x="480" y="172">Pause cloud sync so bad</text>
+  <text class="s" x="480" y="190">files are not uploaded</text>
+
+  <rect x="590" y="90" width="160" height="130" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="2"/>
+  <text class="t" x="670" y="128">🔔 Alert</text>
+  <text class="s" x="670" y="154">App + Windows tray</text>
+  <text class="s" x="670" y="172">+ push to the phone</text>
+
+  <rect x="780" y="90" width="160" height="130" rx="12" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text class="t" x="860" y="128">♻ Restore</text>
+  <text class="s" x="860" y="154">One click restores the</text>
+  <text class="s" x="860" y="172">last good versions</text>
+  <text class="s" x="860" y="190">from the cloud</text>
+
+  <path class="line" d="M180 155 L 206 155"/>
+  <path class="line" d="M370 155 L 396 155"/>
+  <path class="line" d="M560 155 L 586 155"/>
+  <path class="line" d="M750 155 L 776 155"/>
+
+  <rect x="20" y="255" width="920" height="125" rx="12" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="45" y="285" font-size="15" font-weight="700" fill="#0f172a">Goals</text>
+  <text x="45" y="310" font-size="14" fill="#334155">• Detect and lock within 5 seconds of the attack starting.</text>
+  <text x="45" y="333" font-size="14" fill="#334155">• Locked folders are already safe: Windows blocks all writes to them.</text>
+  <text x="45" y="356" font-size="14" fill="#334155">• Old versions in the cloud can't be changed from the PC, so files can always be restored.</text>
+</svg>

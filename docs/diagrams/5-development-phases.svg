@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 380" font-family="Segoe UI, Arial, sans-serif">
+  <title>Secapper — development phases</title>
+  <defs>
+    <style>
+      .p{font-size:14px;font-weight:700;fill:#0f172a;text-anchor:middle}
+      .w{font-size:12px;fill:#475569;text-anchor:middle}
+      .d{font-size:12px;fill:#334155;text-anchor:middle}
+    </style>
+  </defs>
+  <rect width="960" height="380" fill="#ffffff"/>
+  <text x="480" y="38" font-size="24" font-weight="700" fill="#0f172a" text-anchor="middle">Development Phases (about 22 weeks)</text>
+
+  <line x1="40" y1="150" x2="920" y2="150" stroke="#cbd5e1" stroke-width="6" stroke-linecap="round"/>
+
+  <!-- 9 phases, 110px apart starting at 40 -->
+  <g>
+    <circle cx="60" cy="150" r="22" fill="#16a34a"/><text x="60" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">0</text>
+    <text class="p" x="60" y="100">Clean-up</text><text class="w" x="60" y="118">1 wk</text>
+    <text class="d" x="60" y="200">Repo, CI,</text><text class="d" x="60" y="216">alerts fixed</text>
+  </g>
+  <g>
+    <circle cx="165" cy="150" r="22" fill="#16a34a"/><text x="165" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+    <text class="p" x="165" y="100">Design</text><text class="w" x="165" y="118">2 wks</text>
+    <text class="d" x="165" y="200">SRS, diagrams,</text><text class="d" x="165" y="216">API, encryption</text>
+  </g>
+  <g>
+    <circle cx="270" cy="150" r="22" fill="#0284c7"/><text x="270" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+    <text class="p" x="270" y="100">Backend</text><text class="w" x="270" y="118">2 wks</text>
+    <text class="d" x="270" y="200">API server,</text><text class="d" x="270" y="216">MongoDB, Azure</text>
+  </g>
+  <g>
+    <circle cx="375" cy="150" r="22" fill="#94a3b8"/><text x="375" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">3</text>
+    <text class="p" x="375" y="100">Encryption</text><text class="w" x="375" y="118">3 wks</text>
+    <text class="d" x="375" y="200">Desktop vault,</text><text class="d" x="375" y="216">sign-in</text>
+  </g>
+  <g>
+    <circle cx="480" cy="150" r="22" fill="#94a3b8"/><text x="480" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">4</text>
+    <text class="p" x="480" y="100">Sync</text><text class="w" x="480" y="118">3 wks</text>
+    <text class="d" x="480" y="200">Versions,</text><text class="d" x="480" y="216">cloud backup</text>
+  </g>
+  <g>
+    <circle cx="585" cy="150" r="22" fill="#94a3b8"/><text x="585" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">5</text>
+    <text class="p" x="585" y="100">Android</text><text class="w" x="585" y="118">4 wks</text>
+    <text class="d" x="585" y="200">Phone app,</text><text class="d" x="585" y="216">push alerts</text>
+  </g>
+  <g>
+    <circle cx="690" cy="150" r="22" fill="#94a3b8"/><text x="690" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">6</text>
+    <text class="p" x="690" y="100">AI module</text><text class="w" x="690" y="118">3 wks</text>
+    <text class="d" x="690" y="200">Anomalies, score,</text><text class="d" x="690" y="216">storage advice</text>
+  </g>
+  <g>
+    <circle cx="795" cy="150" r="22" fill="#94a3b8"/><text x="795" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">7</text>
+    <text class="p" x="795" y="100">Testing</text><text class="w" x="795" y="118">2 wks</text>
+    <text class="d" x="795" y="200">Security,</text><text class="d" x="795" y="216">performance</text>
+  </g>
+  <g>
+    <circle cx="900" cy="150" r="22" fill="#94a3b8"/><text x="900" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">8</text>
+    <text class="p" x="900" y="100">Release</text><text class="w" x="900" y="118">2 wks</text>
+    <text class="d" x="900" y="200">Report,</text><text class="d" x="900" y="216">final demo</text>
+  </g>
+
+  <g font-size="13" fill="#334155">
+    <circle cx="300" cy="290" r="8" fill="#16a34a"/><text x="315" y="295">Done</text>
+    <circle cx="390" cy="290" r="8" fill="#0284c7"/><text x="405" y="295">In progress</text>
+    <circle cx="510" cy="290" r="8" fill="#94a3b8"/><text x="525" y="295">Planned</text>
+  </g>
+  <text x="480" y="340" font-size="13" fill="#64748b" text-anchor="middle">7th semester: problem, solution, SRS, proposal presentation · 8th semester: implementation, testing, report, final presentation</text>
+</svg>

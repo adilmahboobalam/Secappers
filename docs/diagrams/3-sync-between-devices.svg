@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" font-family="Segoe UI, Arial, sans-serif">
+  <title>Secapper — sync between devices</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .t{font-size:17px;font-weight:600;fill:#0f172a;text-anchor:middle}
+      .s{font-size:13px;fill:#475569;text-anchor:middle}
+      .step{font-size:13px;fill:#0f172a}
+      .line{stroke:#475569;stroke-width:2;fill:none;marker-end:url(#a)}
+      .num{font-size:13px;font-weight:700;fill:#fff;text-anchor:middle}
+    </style>
+  </defs>
+  <rect width="960" height="440" fill="#ffffff"/>
+  <text x="480" y="38" font-size="24" font-weight="700" fill="#0f172a" text-anchor="middle">Sync Between Devices</text>
+
+  <rect x="40" y="90" width="210" height="120" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="2"/>
+  <text class="t" x="145" y="130">💻 Laptop</text>
+  <text class="s" x="145" y="155">User saves a file in the</text>
+  <text class="s" x="145" y="173">"Secapper Vault" folder</text>
+
+  <rect x="375" y="90" width="210" height="120" rx="12" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+  <text class="t" x="480" y="130">☁ Secapper API</text>
+  <text class="s" x="480" y="155">Saves the new version</text>
+  <text class="s" x="480" y="173">Adds it to the change list</text>
+
+  <rect x="710" y="90" width="210" height="120" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="2"/>
+  <text class="t" x="815" y="130">📱 Phone</text>
+  <text class="s" x="815" y="155">Gets a notice, downloads</text>
+  <text class="s" x="815" y="173">and decrypts the change</text>
+
+  <path class="line" d="M250 135 L 371 135"/>
+  <circle cx="310" cy="120" r="12" fill="#0284c7"/><text class="num" x="310" y="125">1</text>
+  <path class="line" d="M585 135 L 706 135"/>
+  <circle cx="645" cy="120" r="12" fill="#0284c7"/><text class="num" x="645" y="125">2</text>
+  <path class="line" d="M706 180 L 589 180"/>
+  <circle cx="645" cy="198" r="12" fill="#0284c7"/><text class="num" x="645" y="203">3</text>
+
+  <rect x="40" y="250" width="880" height="170" rx="12" fill="#f8fafc" stroke="#e2e8f0"/>
+  <circle cx="68" cy="280" r="12" fill="#0284c7"/><text class="num" x="68" y="285">1</text>
+  <text class="step" x="90" y="285">The laptop encrypts the file and uploads it. Only changed pieces are sent.</text>
+  <circle cx="68" cy="312" r="12" fill="#0284c7"/><text class="num" x="68" y="317">2</text>
+  <text class="step" x="90" y="317">The API tells the phone straight away (WebSocket if open, push notification if closed).</text>
+  <circle cx="68" cy="344" r="12" fill="#0284c7"/><text class="num" x="68" y="349">3</text>
+  <text class="step" x="90" y="349">The phone asks for "all changes since number N" and updates its list — target: under 10 seconds.</text>
+  <text class="step" x="68" y="385" font-weight="700">Offline?</text>
+  <text class="step" x="140" y="385">The device catches up on everything it missed when it reconnects.</text>
+  <text class="step" x="68" y="408" font-weight="700">Edited on both?</text>
+  <text class="step" x="185" y="408">Both copies are kept: "report (conflicted copy — Phone, date).docx".</text>
+</svg>

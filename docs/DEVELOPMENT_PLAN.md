@@ -4,7 +4,7 @@ Plan for turning the existing **SecApper Folder Locker** (Windows-only, offline)
 described in the approved FYP proposal: *"An Intelligent Cross-Platform Encrypted Cloud Storage and
 Digital Vault with AI-Powered Smart Security"*.
 
-Status: approved. Phase 0 done (branch `chore/phase-0-cleanup`). Phase 1 in progress (branch `docs/phase-1-design`).
+Status: approved. Phase 0 done. Phase 1 done (no Figma: simple diagrams in [diagrams/](diagrams/) instead). Phase 2 in progress: [server/](../server/README.md).
 
 | Phase 1 deliverable | File | State |
 |---|---|---|
@@ -12,7 +12,7 @@ Status: approved. Phase 0 done (branch `chore/phase-0-cleanup`). Phase 1 in prog
 | Architecture and diagrams | [design/architecture.md](design/architecture.md) | Draft |
 | Encryption format spec | [design/encryption-spec.md](design/encryption-spec.md) | Draft, with test vectors |
 | API contract | [api/openapi.yaml](api/openapi.yaml) | Draft 0.1.0 |
-| Figma screens | — | Not started |
+| Simple project diagrams (instead of Figma) | [diagrams/](diagrams/) | Done |
 
 ---
 

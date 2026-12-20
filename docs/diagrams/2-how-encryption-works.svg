@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" font-family="Segoe UI, Arial, sans-serif">
+  <title>Secapper — how a file is encrypted and stored</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .t{font-size:16px;font-weight:600;fill:#0f172a;text-anchor:middle}
+      .s{font-size:13px;fill:#475569;text-anchor:middle}
+      .line{stroke:#475569;stroke-width:2;fill:none;marker-end:url(#a)}
+      .num{font-size:15px;font-weight:700;fill:#ffffff;text-anchor:middle}
+    </style>
+  </defs>
+  <rect width="960" height="520" fill="#ffffff"/>
+  <text x="480" y="38" font-size="24" font-weight="700" fill="#0f172a" text-anchor="middle">How a File Is Encrypted and Stored</text>
+
+  <!-- Device zone -->
+  <rect x="20" y="70" width="640" height="300" rx="16" fill="#f0f9ff" stroke="#0284c7" stroke-dasharray="8 6" stroke-width="2"/>
+  <text x="40" y="96" font-size="14" font-weight="700" fill="#0284c7">ON THE USER'S DEVICE</text>
+
+  <!-- Cloud zone -->
+  <rect x="690" y="70" width="250" height="300" rx="16" fill="#f0fdf4" stroke="#16a34a" stroke-dasharray="8 6" stroke-width="2"/>
+  <text x="710" y="96" font-size="14" font-weight="700" fill="#16a34a">IN THE CLOUD</text>
+
+  <!-- Step 1 file -->
+  <rect x="45" y="130" width="130" height="90" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="2"/>
+  <text class="t" x="110" y="165">📄 report.pdf</text>
+  <text class="s" x="110" y="190">Original file</text>
+  <circle cx="45" cy="130" r="14" fill="#0284c7"/><text class="num" x="45" y="135">1</text>
+
+  <!-- Step 2 split -->
+  <rect x="215" y="120" width="130" height="110" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="2"/>
+  <rect x="235" y="135" width="90" height="18" rx="4" fill="#cbd5e1"/>
+  <rect x="235" y="158" width="90" height="18" rx="4" fill="#cbd5e1"/>
+  <rect x="235" y="181" width="60" height="18" rx="4" fill="#cbd5e1"/>
+  <text class="s" x="280" y="220">Split into 4 MB pieces</text>
+  <circle cx="215" cy="120" r="14" fill="#0284c7"/><text class="num" x="215" y="125">2</text>
+
+  <!-- Step 3 encrypt -->
+  <rect x="385" y="120" width="140" height="110" rx="10" fill="#ffffff" stroke="#7c3aed" stroke-width="2"/>
+  <text class="t" x="455" y="158">🔒 AES-256</text>
+  <text class="s" x="455" y="182">Each piece encrypted</text>
+  <text class="s" x="455" y="200">with a new file key</text>
+  <circle cx="385" cy="120" r="14" fill="#0284c7"/><text class="num" x="385" y="125">3</text>
+
+  <!-- Step 4 name -->
+  <rect x="385" y="255" width="140" height="90" rx="10" fill="#ffffff" stroke="#7c3aed" stroke-width="2"/>
+  <text class="t" x="455" y="290">🔒 Name too</text>
+  <text class="s" x="455" y="314">"report.pdf" → x8Kq…</text>
+  <circle cx="385" cy="255" r="14" fill="#0284c7"/><text class="num" x="385" y="260">4</text>
+
+  <!-- Keys -->
+  <rect x="45" y="255" width="300" height="90" rx="10" fill="#fef9c3" stroke="#ca8a04" stroke-width="2"/>
+  <text class="t" x="195" y="285">🔑 Vault passphrase → master key</text>
+  <text class="s" x="195" y="309">The master key protects every file key.</text>
+  <text class="s" x="195" y="328">It is stored only on the user's devices.</text>
+
+  <!-- Upload -->
+  <rect x="545" y="165" width="95" height="70" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="2"/>
+  <text class="t" x="592" y="197">Upload</text>
+  <text class="s" x="592" y="218">HTTPS</text>
+  <circle cx="545" cy="165" r="14" fill="#0284c7"/><text class="num" x="545" y="170">5</text>
+
+  <!-- Cloud boxes -->
+  <rect x="715" y="120" width="200" height="100" rx="10" fill="#ffffff" stroke="#16a34a" stroke-width="2"/>
+  <text class="t" x="815" y="155">Azure Blob Storage</text>
+  <text class="s" x="815" y="179">Encrypted pieces only</text>
+  <text class="s" x="815" y="198">▓▓▓▓ ▓▓▓▓ ▓▓</text>
+
+  <rect x="715" y="245" width="200" height="100" rx="10" fill="#ffffff" stroke="#16a34a" stroke-width="2"/>
+  <text class="t" x="815" y="280">MongoDB Atlas</text>
+  <text class="s" x="815" y="304">Encrypted name, size,</text>
+  <text class="s" x="815" y="322">locked file key</text>
+
+  <!-- Arrows -->
+  <path class="line" d="M175 175 L 211 175"/>
+  <path class="line" d="M345 175 L 381 175"/>
+  <path class="line" d="M525 190 L 541 195"/>
+  <path class="line" d="M640 190 L 711 170"/>
+  <path class="line" d="M525 300 C 620 300, 640 295, 711 295"/>
+  <path class="line" d="M345 290 L 381 265"/>
+
+  <!-- Bottom notes -->
+  <rect x="20" y="395" width="920" height="105" rx="12" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="45" y="425" font-size="15" font-weight="700" fill="#0f172a">What this means</text>
+  <text x="45" y="450" font-size="14" fill="#334155">• The server, Azure and MongoDB never see file contents, file names or the passphrase.</text>
+  <text x="45" y="472" font-size="14" fill="#334155">• Any change to a stored piece is detected when the file is opened (AES-GCM tag check).</text>
+  <text x="45" y="494" font-size="14" fill="#334155">• A printed recovery key restores access if the passphrase is forgotten. Nobody else can.</text>
+</svg>

@@ -173,3 +173,46 @@ export interface CompleteSetupPayload {
   recoveryCode: string;
 }
 
+
+// --- Cloud vault (Phase 3) ---
+
+export interface CloudStatus {
+  signedIn: boolean;
+  email: string | null;
+  vaultSetUp: boolean;
+  vaultUnlocked: boolean;
+  apiUrl: string;
+  usesFirebase: boolean;
+}
+
+export interface CloudSignInResult {
+  signedIn: boolean;
+  needsEmailVerification: boolean;
+  vaultSetUp: boolean;
+}
+
+export interface VaultItem {
+  itemId: string;
+  parentId: string | null;
+  type: 'file' | 'folder';
+  name: string;
+  nameUnreadable: boolean;
+  size: number;
+  currentVersionId: string | null;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface CloudTransferEvent {
+  direction: 'upload' | 'download';
+  name?: string;
+  chunksDone?: number;
+  chunkCount?: number;
+  done?: boolean;
+}
+
+export interface CloudUploadResult {
+  cancelled: boolean;
+  uploaded: VaultItem[];
+  failed: Array<{ name: string; error: string }>;
+}

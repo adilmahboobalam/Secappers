@@ -34,6 +34,9 @@ public class VueBridgeController
     private readonly ILockedFolderAccessMonitorService? _accessMonitor;
     private readonly IExplorerIntegrationService? _explorerService;
     private SecApper.Security.Updates.UpdateInfo? _lastUpdateInfo;
+
+    /// <summary>Handles the cloud vault actions ("cloud.*"). Set once the cloud service is ready.</summary>
+    public CloudBridgeController? Cloud { get; set; }
     private string? _downloadedPackagePath;
 
     public VueBridgeController(
@@ -89,7 +92,12 @@ public class VueBridgeController
             string action = actionProp.GetString() ?? string.Empty;
             JsonElement payload = root.TryGetProperty("payload", out var pProp) ? pProp : default;
 
-            object? result = await DispatchActionAsync(action, payload);
+            object? result = Cloud is not null && CloudBridgeController.Handles(action)
+                ? await Cloud.DispatchAsync(action, payload)
+                : await DispatchActionAsync(action, payload);
+
+            // Panic Lock also forgets the cloud vault keys on this PC.
+            if (action == "security.panicLock") Cloud?.LockVault();
 
             if (ChangesMonitoredFolders(action))
             {

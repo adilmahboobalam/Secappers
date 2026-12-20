@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
+using SecApper.Cloud;
 using SecApper.FolderLocker.Services;
 using SecApper.FolderLocker.ViewModels;
 using SecApper.FolderLocker.Views;
@@ -38,6 +39,7 @@ public partial class MainWindow : Window
     private readonly IUpdateService _updateService;
     private readonly ILockedFolderAccessMonitorService _accessMonitor;
     private readonly IExplorerWindowMonitorService _explorerWindowMonitor;
+    private CloudService? _cloud;
     private UnlockDialog? _activeUnlockDialog;
     private string? _activeUnlockFolderId;
     private VueBridgeController? _bridge;
@@ -195,6 +197,16 @@ public partial class MainWindow : Window
                 _explorerWindowMonitor,
                 _accessMonitor,
                 _explorerService);
+
+            // Cloud vault: sign-in, vault keys and encrypted upload/download (Phase 3).
+            string appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+            _cloud = new CloudService(
+                CloudSettings.Load(),
+                new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMinutes(5) },
+                new DpapiSessionStore(),
+                CloudService.DefaultDeviceName(),
+                appVersion);
+            _bridge.Cloud = new CloudBridgeController(this, _cloud, _bridge.SendEvent);
 
             // Connect WebView2 IPC message listener
             webView.CoreWebView2.WebMessageReceived += async (s, args) =>
@@ -477,6 +489,7 @@ public partial class MainWindow : Window
 
             _accessMonitor.RefreshLockedFolders();
             await RefreshRansomwareMonitoringAsync();
+            if (panic) _cloud?.LockVault();
 
             _trayService.ShowNotification(
                 panic ? "Panic Lock" : "Lock All",
@@ -526,6 +539,7 @@ public partial class MainWindow : Window
         _explorerWindowMonitor.Stop();
         _explorerWindowMonitor.Dispose();
         _trayService.Dispose();
+        _cloud?.Dispose();
         base.OnClosing(e);
     }
 }

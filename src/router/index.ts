@@ -12,6 +12,12 @@ const routes = [
     meta: { title: 'Dashboard', subtitle: 'Monitor and manage your device security.' },
   },
   {
+    path: '/vault',
+    name: 'Vault',
+    component: () => import('../views/Vault.vue'),
+    meta: { title: 'Cloud Vault', subtitle: 'End-to-end encrypted cloud storage.' },
+  },
+  {
     path: '/folder-locker',
     name: 'FolderLocker',
     component: () => import('../views/FolderLocker.vue'),

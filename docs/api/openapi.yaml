@@ -12,7 +12,8 @@ info:
 
     **Authentication.** Every operation except `GET /v1/health` needs a Firebase ID token in
     `Authorization: Bearer <token>`. Requests also send `X-Device-Id` (from `POST /v1/devices`)
-    once the device is registered. All data is limited to the signed-in user; IDs belonging to
+    once the device is registered; every `/v1/items`, `/v1/uploads` and `/v1/changes` call needs it, so a
+    device signed out remotely loses access to the vault at once. All data is limited to the signed-in user; IDs belonging to
     another user return `404`, never `403` (NFR-SEC-02).
 
     **Errors.** Every error uses the `Error` schema. `code` is stable and meant for code;
@@ -70,6 +71,41 @@ paths:
                 properties:
                   status: { type: string, enum: [ok] }
                   version: { type: string, example: 0.1.0 }
+                  authMode: { type: string, enum: [firebase, dev] }
+
+  /v1/dev/sign-in:
+    post:
+      tags: [Health]
+      summary: Development sign-in (AUTH_MODE=dev only)
+      description: |
+        Returns a test ID token for any email, so the apps run locally without a Firebase project.
+        The route does not exist when the server uses Firebase sign-in, and the server refuses
+        AUTH_MODE=dev in production.
+      operationId: devSignIn
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        '200':
+          description: Test token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [idToken, uid, email, expiresIn]
+                properties:
+                  idToken: { type: string }
+                  uid: { type: string }
+                  email: { type: string }
+                  expiresIn: { type: integer, example: 3600 }
+        default: { $ref: '#/components/responses/Error' }
 
   # ---------------------------------------------------------------- Account
   /v1/account:
@@ -425,6 +461,7 @@ paths:
       summary: List a folder
       operationId: listItems
       parameters:
+        - $ref: '#/components/parameters/DeviceId'
         - name: parentId
           in: query
           description: Folder to list. Omit for the vault root.
@@ -475,6 +512,7 @@ paths:
 
   /v1/items/{itemId}:
     parameters:
+      - $ref: '#/components/parameters/DeviceId'
       - $ref: '#/components/parameters/ItemPath'
     get:
       tags: [Items]
@@ -627,6 +665,7 @@ paths:
 
   /v1/items/{itemId}/subtree-keys:
     parameters:
+      - $ref: '#/components/parameters/DeviceId'
       - $ref: '#/components/parameters/ItemPath'
     get:
       tags: [Locks]
@@ -726,6 +765,7 @@ paths:
 
   /v1/items/{itemId}/versions/{versionId}/download:
     parameters:
+      - $ref: '#/components/parameters/DeviceId'
       - $ref: '#/components/parameters/ItemPath'
       - $ref: '#/components/parameters/VersionPath'
     get:
@@ -766,6 +806,7 @@ paths:
   # ---------------------------------------------------------------- Versions
   /v1/items/{itemId}/versions:
     parameters:
+      - $ref: '#/components/parameters/DeviceId'
       - $ref: '#/components/parameters/ItemPath'
     get:
       tags: [Versions]
@@ -1425,7 +1466,7 @@ components:
       required: [index, url, expiresAt]
       properties:
         index: { type: integer }
-        url: { type: string, format: uri, description: Azure SAS URL for one blob, 15-minute lifetime (NFR-SEC-03) }
+        url: { type: string, format: uri, description: 'Azure SAS URL for one blob, 15-minute lifetime (NFR-SEC-03)' }
         expiresAt: { type: string, format: date-time }
 
     ChangePage:

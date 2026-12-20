@@ -28,7 +28,8 @@ const listQuery = z.object({
 
 export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier): Router {
   const r = Router();
-  const device = requireDevice(db);
+  // Every vault route needs an active device: a device signed out remotely loses access at once (FR-DEV-02).
+  r.use(requireDevice(db));
   const changed = (uid: string, latestSeq: number) => notify(uid, { type: 'changes', latestSeq });
 
   r.get('/', async (req, res) => {
@@ -52,7 +53,7 @@ export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier)
     res.json({ data: await itemsToApi(db, items), nextCursor: more ? items.at(-1)!._id : null });
   });
 
-  r.post('/folders', device, async (req, res) => {
+  r.post('/folders', async (req, res) => {
     const uid = res.locals.user.uid;
     const body = z
       .object({ itemId: uuid, parentId: uuid.nullable().optional(), encName: encryptedName })
@@ -83,7 +84,7 @@ export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier)
     res.json((await itemsToApi(db, [item]))[0]);
   });
 
-  r.patch('/:itemId', device, async (req, res) => {
+  r.patch('/:itemId', async (req, res) => {
     const uid = res.locals.user.uid;
     const itemId = uuid.parse(req.params.itemId);
     const body = z
@@ -122,7 +123,7 @@ export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier)
     res.json((await itemsToApi(db, [item]))[0]);
   });
 
-  r.delete('/:itemId', device, async (req, res) => {
+  r.delete('/:itemId', async (req, res) => {
     const uid = res.locals.user.uid;
     const itemId = uuid.parse(req.params.itemId);
     const permanent = z.enum(['true', 'false']).default('false').parse(req.query.permanent) === 'true';
@@ -169,7 +170,7 @@ export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier)
     res.status(204).end();
   });
 
-  r.post('/:itemId/restore', device, async (req, res) => {
+  r.post('/:itemId/restore', async (req, res) => {
     const uid = res.locals.user.uid;
     const itemId = uuid.parse(req.params.itemId);
     const item = await db.transaction(async (session) => {
@@ -208,7 +209,7 @@ export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier)
     res.json({ data: versions.map(versionToApi) });
   });
 
-  r.post('/:itemId/versions/:versionId/restore', device, async (req, res) => {
+  r.post('/:itemId/versions/:versionId/restore', async (req, res) => {
     const uid = res.locals.user.uid;
     const body = z.object({ newVersionId: uuid, wrappedFileKey: envelope60 }).strict().parse(req.body);
     const versionId = uuid.parse(req.params.versionId);

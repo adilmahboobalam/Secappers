@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\SecApper.Security\SecApper.Security.csproj" />
     <ProjectReference Include="..\SecApper.Updater\SecApper.Updater.csproj" />
+    <ProjectReference Include="..\SecApper.Cloud\SecApper.Cloud.csproj" />
   </ItemGroup>
 
   <ItemGroup>

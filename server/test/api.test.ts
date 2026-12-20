@@ -16,7 +16,21 @@ describe('health and sign-in', () => {
   test('health needs no sign-in', async () => {
     const res = await fetch(`${server.url}/v1/health`);
     assert.equal(res.status, 200);
-    assert.deepEqual((await res.json()) as unknown, { status: 'ok', version: '0.1.0' });
+    assert.deepEqual((await res.json()) as unknown, { status: 'ok', version: '0.1.0', authMode: 'dev' });
+  });
+
+  test('development sign-in gives a working token (AUTH_MODE=dev only)', async () => {
+    const res = await fetch(`${server.url}/v1/dev/sign-in`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'Dev@Example.com' }),
+    });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as any;
+    assert.equal(body.email, 'dev@example.com');
+    const acc = await fetch(`${server.url}/v1/account`, {
+      method: 'POST', headers: { authorization: `Bearer ${body.idToken}`, 'content-type': 'application/json' }, body: '{}',
+    });
+    assert.equal(acc.status, 201);
+    assert.equal(((await acc.json()) as any).userId, body.uid);
   });
 
   test('requests without a token are refused', async () => {
@@ -134,6 +148,8 @@ describe('devices', () => {
     const refused = await phone.call('GET', '/v1/devices/me/commands');
     assert.equal(refused.status, 401);
     assert.equal(refused.body.error.code, 'device_revoked');
+    // Reading the vault is refused too, not only changing it.
+    assert.equal((await phone.call('GET', '/v1/items')).body.error.code, 'device_revoked');
   });
 
   test('remote panic lock reaches the other device and is acknowledged', async () => {

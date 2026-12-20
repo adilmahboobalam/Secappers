@@ -4,7 +4,8 @@ import cors from 'cors';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
-import { authenticate, type TokenVerifier } from './auth.js';
+import { z } from 'zod';
+import { authenticate, signDevToken, type TokenVerifier } from './auth.js';
 import type { Config } from './config.js';
 import type { Database } from './db.js';
 import { AppError, errorHandler, unknownRoute } from './errors.js';
@@ -45,8 +46,18 @@ export function createApp({ config, db, verifier, storage, notify = () => {} }: 
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/v1/health', (_req, res) => {
-    res.json({ status: 'ok', version: API_VERSION });
+    res.json({ status: 'ok', version: API_VERSION, authMode: config.AUTH_MODE });
   });
+
+  // Development sign-in: lets the apps run locally without a Firebase project.
+  // Only exists when AUTH_MODE=dev, which the configuration refuses in production.
+  if (config.AUTH_MODE === 'dev') {
+    app.post('/v1/dev/sign-in', (req, res) => {
+      const { email } = z.object({ email: z.string().trim().toLowerCase().email().max(254) }).strict().parse(req.body);
+      const uid = `dev${crypto.createHash('sha256').update(email).digest('hex').slice(0, 24)}`;
+      res.json({ idToken: signDevToken(config.DEV_AUTH_SECRET!, { uid, email }, 3600), uid, email, expiresIn: 3600 });
+    });
+  }
 
   const v1 = express.Router();
   v1.use(authenticate(verifier));

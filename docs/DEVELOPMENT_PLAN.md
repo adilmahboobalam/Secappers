@@ -4,7 +4,7 @@ Plan for turning the existing **SecApper Folder Locker** (Windows-only, offline)
 described in the approved FYP proposal: *"An Intelligent Cross-Platform Encrypted Cloud Storage and
 Digital Vault with AI-Powered Smart Security"*.
 
-Status: approved. Phase 0 done. Phase 1 done (no Figma: simple diagrams in [diagrams/](diagrams/) instead). Phase 2 in progress: [server/](../server/README.md).
+Status: approved. Phase 0 done. Phase 1 done (no Figma: simple diagrams in [diagrams/](diagrams/) instead). Phase 2 done: [server/](../server/README.md) (not yet deployed to Azure). Phase 3 done: encryption libraries ([packages/crypto](../packages/crypto/README.md), `src/SecApper.Crypto`) and the desktop cloud vault (`src/SecApper.Cloud`, Cloud Vault screen), tested against a local server; not yet against real Firebase and Azure.
 
 | Phase 1 deliverable | File | State |
 |---|---|---|

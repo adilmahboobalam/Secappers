@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
+  Cloud,
   LayoutDashboard,
   FolderLock,
   FolderCheck,
@@ -43,6 +44,11 @@ const securityNavItems: NavItem[] = [
     name: 'Dashboard',
     path: '/dashboard',
     icon: LayoutDashboard,
+  },
+  {
+    name: 'Cloud Vault',
+    path: '/vault',
+    icon: Cloud,
   },
   {
     name: 'Folder Locker',

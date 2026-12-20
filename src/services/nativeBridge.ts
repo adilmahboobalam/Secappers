@@ -10,6 +10,10 @@ import type {
   UserProfile,
   SetupInitialData,
   CompleteSetupPayload,
+  CloudStatus,
+  CloudSignInResult,
+  VaultItem,
+  CloudUploadResult,
 } from '../types';
 
 type MessageHandler = (payload: any) => void;
@@ -50,20 +54,21 @@ class NativeBridgeService implements SecapperBridge {
     }
   }
 
-  private sendNative<T>(action: string, payload: any = {}): Promise<T> {
+  /** timeoutMs = 0 waits as long as it takes (file transfers). */
+  private sendNative<T>(action: string, payload: any = {}, timeoutMs = 30000): Promise<T> {
     if (this.isNativeAvailable && window.chrome?.webview) {
       return new Promise<T>((resolve, reject) => {
         const id = `req_${++this.messageIdCounter}_${Date.now()}`;
         this.pendingRequests.set(id, { resolve, reject });
         window.chrome!.webview!.postMessage({ id, action, payload });
 
-        // 30s timeout safety
-        setTimeout(() => {
+        // Timeout safety (none for long transfers)
+        if (timeoutMs > 0) setTimeout(() => {
           if (this.pendingRequests.has(id)) {
             this.pendingRequests.delete(id);
             reject(new Error(`Operation '${action}' timed out.`));
           }
-        }, 30000);
+        }, timeoutMs);
       });
     }
 
@@ -80,6 +85,31 @@ class NativeBridgeService implements SecapperBridge {
       this.eventListeners.get(event)?.delete(callback);
     };
   }
+
+  // --- Cloud vault API (Phase 3) ---
+  public cloud = {
+    status: () => this.sendNative<CloudStatus>('cloud.status'),
+    signUp: (email: string, password: string) => this.sendNative<CloudSignInResult>('cloud.signUp', { email, password }),
+    signIn: (email: string, password: string) => this.sendNative<CloudSignInResult>('cloud.signIn', { email, password }),
+    resetPassword: (email: string) => this.sendNative<boolean>('cloud.resetPassword', { email }),
+    signOut: () => this.sendNative<boolean>('cloud.signOut'),
+    setupVault: (passphrase: string) => this.sendNative<{ recoveryKey: string }>('cloud.setupVault', { passphrase }, 120000),
+    unlock: (passphrase: string, remember: boolean) => this.sendNative<boolean>('cloud.unlock', { passphrase, remember }, 120000),
+    recover: (recoveryKey: string, newPassphrase: string) =>
+      this.sendNative<boolean>('cloud.recover', { recoveryKey, newPassphrase }, 120000),
+    changePassphrase: (currentPassphrase: string, newPassphrase: string) =>
+      this.sendNative<boolean>('cloud.changePassphrase', { currentPassphrase, newPassphrase }, 120000),
+    lock: () => this.sendNative<boolean>('cloud.lock'),
+    list: (parentId: string | null, trashed = false) => this.sendNative<VaultItem[]>('cloud.list', { parentId, trashed }),
+    createFolder: (parentId: string | null, name: string) => this.sendNative<VaultItem>('cloud.createFolder', { parentId, name }),
+    rename: (itemId: string, name: string) => this.sendNative<VaultItem>('cloud.rename', { itemId, name }),
+    trash: (itemId: string) => this.sendNative<boolean>('cloud.trash', { itemId }),
+    restore: (itemId: string) => this.sendNative<boolean>('cloud.restore', { itemId }),
+    deleteForever: (itemId: string) => this.sendNative<boolean>('cloud.deleteForever', { itemId }),
+    upload: (parentId: string | null) => this.sendNative<CloudUploadResult>('cloud.upload', { parentId }, 0),
+    download: (itemId: string, name: string) =>
+      this.sendNative<{ cancelled: boolean; path?: string }>('cloud.download', { itemId, name }, 0),
+  };
 
   // --- Folders API ---
   public folders = {
@@ -667,7 +697,11 @@ class NativeBridgeService implements SecapperBridge {
         return { success: true } as unknown as T;
       }
 
+      case 'cloud.status':
+        return { signedIn: false, email: null, vaultSetUp: false, vaultUnlocked: false, apiUrl: 'preview', usesFirebase: false } as unknown as T;
+
       default:
+        if (action.startsWith('cloud.')) throw new Error('The cloud vault works in the desktop app only.');
         throw new Error(`Unknown action: ${action}`);
     }
   }

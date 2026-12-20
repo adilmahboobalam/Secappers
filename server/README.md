@@ -19,6 +19,10 @@ npm run dev
 `AUTH_MODE=dev` and `STORAGE_MODE=local` let you run without Firebase or Azure. Both are refused
 when `NODE_ENV=production`.
 
+**No accounts at all:** `npm run dev:local` starts the API with an in-memory MongoDB, chunks on disk
+and development sign-in (any email, password not checked). Data is lost when it stops. The desktop
+app connects to `http://localhost:8080` by default.
+
 ## Test it
 
 ```powershell

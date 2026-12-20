@@ -1,0 +1,74 @@
+// Builds the Express app. Kept separate from server.ts so tests can run it in-process.
+import crypto from 'node:crypto';
+import cors from 'cors';
+import express from 'express';
+import rateLimit from 'express-rate-limit';
+import helmet from 'helmet';
+import { authenticate, type TokenVerifier } from './auth.js';
+import type { Config } from './config.js';
+import type { Database } from './db.js';
+import { AppError, errorHandler, unknownRoute } from './errors.js';
+import { accountRoutes } from './routes/account.js';
+import { changeRoutes } from './routes/changes.js';
+import { deviceRoutes, type Notifier } from './routes/devices.js';
+import { itemRoutes } from './routes/items.js';
+import { uploadRoutes } from './routes/uploads.js';
+import type { BlobStorage } from './storage.js';
+
+export const API_VERSION = '0.1.0';
+
+export interface AppDeps {
+  config: Config;
+  db: Database;
+  verifier: TokenVerifier;
+  storage: BlobStorage;
+  notify?: Notifier;
+}
+
+export function createApp({ config, db, verifier, storage, notify = () => {} }: AppDeps) {
+  const app = express();
+  app.disable('x-powered-by');
+  if (config.TRUST_PROXY) app.set('trust proxy', 1);
+
+  app.use((_req, res, next) => {
+    res.locals.requestId = crypto.randomUUID();
+    res.setHeader('X-Request-Id', res.locals.requestId);
+    next();
+  });
+  app.use(helmet());
+  const origins = config.CORS_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean);
+  app.use(cors({ origin: origins.length ? origins : false, exposedHeaders: ['X-Request-Id', 'Retry-After'] }));
+
+  // Local chunk storage serves its own signed links (development only).
+  if (storage.router) app.use('/local-blobs', storage.router);
+
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/v1/health', (_req, res) => {
+    res.json({ status: 'ok', version: API_VERSION });
+  });
+
+  const v1 = express.Router();
+  v1.use(authenticate(verifier));
+  v1.use(
+    rateLimit({
+      windowMs: 60_000,
+      limit: config.RATE_LIMIT_PER_MINUTE,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      // One budget per device; requests before registration share the user's budget (NFR-SEC-04).
+      keyGenerator: (req, res) => `${res.locals.user.uid}:${req.get('x-device-id') ?? '-'}`,
+      handler: (_req, _res, next) => next(new AppError(429, 'rate_limited', 'Too many requests. Wait a moment and try again.')),
+    }),
+  );
+  v1.use('/account', accountRoutes(db, config));
+  v1.use('/devices', deviceRoutes(db, notify));
+  v1.use('/items', itemRoutes(db, storage, notify));
+  v1.use('/uploads', uploadRoutes(db, storage, notify));
+  v1.use('/changes', changeRoutes(db));
+  app.use('/v1', v1);
+
+  app.use(unknownRoute);
+  app.use(errorHandler);
+  return app;
+}

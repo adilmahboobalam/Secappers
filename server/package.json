@@ -1,0 +1,35 @@
+{
+  "name": "secapper-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Secapper API server: accounts, devices, encrypted vault metadata and sync (docs/api/openapi.yaml).",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/src/server.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts"
+  },
+  "dependencies": {
+    "@azure/storage-blob": "^12.34.0",
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "express-rate-limit": "^7.5.1",
+    "firebase-admin": "^13.10.0",
+    "helmet": "^8.3.1",
+    "mongodb": "^6.22.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "mongodb-memory-server": "^10.4.3",
+    "tsx": "^4.23.16",
+    "typescript": "~5.7"
+  }
+}

@@ -190,6 +190,11 @@ blob_i  = Seal(FK, nonce_i, chunk_i, aad_i)                       # len(chunk_i)
 Blobs are stored in Azure at `{userId}/{versionId}/{i, 6 digits}`, for example
 `uid123/0a1b…/000000`.
 
+**Version restore.** Restoring an old version creates a new version that reuses the old version's
+chunks and file key, so nothing is uploaded again. The client wraps the same `FK` with the new
+version's ID (5.3). The chunks keep the old version's ID in their AAD, and the server returns
+that ID as `chunksVersionId` with the download links.
+
 ### 5.5 Duplicate detection
 
 ```

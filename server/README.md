@@ -1,0 +1,62 @@
+# Secapper API server
+
+Node.js + Express + TypeScript server for accounts, devices, the encrypted vault and sync.
+It follows [`docs/api/openapi.yaml`](../docs/api/openapi.yaml). It only ever stores ciphertext:
+names, file keys and file chunks are encrypted on the device
+([`docs/design/encryption-spec.md`](../docs/design/encryption-spec.md)).
+
+## Run it
+
+Needs Node 22+ and a MongoDB replica set (MongoDB Atlas, or a local `mongod --replSet rs0`).
+
+```powershell
+cd server
+npm install
+Copy-Item .env.example .env   # then fill in the values
+npm run dev
+```
+
+`AUTH_MODE=dev` and `STORAGE_MODE=local` let you run without Firebase or Azure. Both are refused
+when `NODE_ENV=production`.
+
+## Test it
+
+```powershell
+npm test
+```
+
+Tests start the real app against an in-memory MongoDB (downloaded on the first run) and local
+chunk storage, and call it over HTTP.
+
+## What is built (Phase 2)
+
+| Area | Endpoints |
+|---|---|
+| Health | `GET /v1/health` |
+| Account and keys | `POST/GET/PATCH/DELETE /v1/account`, `GET/PUT /v1/account/keys`, `PUT /v1/account/keys/passphrase`, `PUT /v1/account/keys/recovery`, `GET /v1/account/usage` |
+| Devices | `GET/POST /v1/devices`, `PATCH /v1/devices/me`, `GET /v1/devices/me/commands`, `POST /v1/devices/me/commands/{id}/ack`, `PATCH/DELETE /v1/devices/{id}`, `POST /v1/devices/{id}/commands` |
+| Items | `GET /v1/items`, `POST /v1/items/folders`, `GET/PATCH/DELETE /v1/items/{id}`, `POST /v1/items/{id}/restore` |
+| Transfers | `POST /v1/uploads`, `GET/DELETE /v1/uploads/{id}`, `POST /v1/uploads/{id}/complete`, `GET /v1/items/{id}/versions/{vid}/download` |
+| Versions | `GET /v1/items/{id}/versions`, `POST /v1/items/{id}/versions/{vid}/restore` |
+| Sync | `GET /v1/changes` |
+
+Later phases: cloud locked folders (`/lock`, `/subtree-keys`), the realtime WebSocket and push
+notifications, activity and alerts, AI insights, and the clean-up jobs (trash after 30 days,
+change feed after 90 days, abandoned upload chunks, deleted accounts).
+
+## Layout
+
+```
+src/
+  server.ts        entry point
+  app.ts           Express app (used by the tests too)
+  config.ts        environment settings, checked at start-up
+  auth.ts          Firebase / dev token check, device check
+  db.ts            MongoDB collections and indexes
+  storage.ts       Azure Blob Storage SAS links, or local signed links
+  schemas.ts       request validation shared by the routes
+  feed.ts          change feed and response shapes
+  errors.ts        error responses
+  routes/          account, devices, items, uploads, changes
+test/              API tests
+```

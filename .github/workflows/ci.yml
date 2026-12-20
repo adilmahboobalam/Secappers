@@ -21,6 +21,29 @@ jobs:
       - name: Lint the API contract
         run: npx --yes @redocly/cli@1 lint docs/api/openapi.yaml --format=github-actions
 
+  server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install server dependencies
+        run: npm ci
+
+      - name: Type-check the server
+        run: npm run typecheck
+
+      - name: Run API tests
+        run: npm test
+
   build-and-test:
     runs-on: windows-latest
     steps:

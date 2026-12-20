@@ -747,9 +747,12 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [versionId, wrappedFileKey, chunkCount, chunkSize, size, chunks]
+                required: [versionId, chunksVersionId, wrappedFileKey, chunkCount, chunkSize, size, chunks]
                 properties:
                   versionId: { $ref: '#/components/schemas/Uuid' }
+                  chunksVersionId:
+                    $ref: '#/components/schemas/Uuid'
+                    description: Version ID to use in the chunk AAD. Differs from `versionId` after a version restore, which reuses the old chunks.
                   wrappedFileKey: { $ref: '#/components/schemas/Envelope60' }
                   chunkCount: { type: integer }
                   chunkSize: { type: integer, example: 4194304 }

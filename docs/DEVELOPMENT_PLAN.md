@@ -4,7 +4,15 @@ Plan for turning the existing **SecApper Folder Locker** (Windows-only, offline)
 described in the approved FYP proposal: *"An Intelligent Cross-Platform Encrypted Cloud Storage and
 Digital Vault with AI-Powered Smart Security"*.
 
-Status: **draft for approval — no code has been changed.**
+Status: approved. Phase 0 done (branch `chore/phase-0-cleanup`). Phase 1 in progress (branch `docs/phase-1-design`).
+
+| Phase 1 deliverable | File | State |
+|---|---|---|
+| SRS | [srs/SRS.md](srs/SRS.md) | Draft 0.1 |
+| Architecture and diagrams | [design/architecture.md](design/architecture.md) | Draft |
+| Encryption format spec | [design/encryption-spec.md](design/encryption-spec.md) | Draft, with test vectors |
+| API contract | [api/openapi.yaml](api/openapi.yaml) | Draft 0.1.0 |
+| Figma screens | — | Not started |
 
 ---
 
@@ -274,6 +282,9 @@ Android app, AI service. Documents are shared.
 ---
 
 ## 7. Decisions needed before development starts
+
+Phase 1 documents assume the recommended option for 1–3 and "Secapper" for 6 (SRS section 2.6).
+Changing one of them means revising the sections listed there.
 
 1. **Mobile approach:** Capacitor with the shared Vue UI (recommended), or Flutter, or native Kotlin.
 2. **Sign-in:** Firebase Authentication (recommended), or our own sign-in in the API.

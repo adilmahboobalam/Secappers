@@ -6,6 +6,21 @@ on:
   pull_request:
 
 jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24  # crypto.argon2Sync needs Node 24.7 or later
+
+      - name: Encryption test vectors match their generator
+        run: node tools/crypto-vectors/generate.mjs --check
+
+      - name: Lint the API contract
+        run: npx --yes @redocly/cli@1 lint docs/api/openapi.yaml --format=github-actions
+
   build-and-test:
     runs-on: windows-latest
     steps:

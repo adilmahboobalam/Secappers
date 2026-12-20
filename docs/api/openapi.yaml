@@ -1,0 +1,1584 @@
+openapi: 3.1.0
+info:
+  title: Secapper API
+  version: 0.1.0
+  summary: Accounts, devices, encrypted vault metadata, sync, activity and AI insights.
+  description: |
+    Contract for the Secapper API server (Phase 1 draft). Requirement IDs refer to `docs/srs/SRS.md`.
+
+    **Encryption.** The server only ever handles ciphertext. Fields named `enc*` and `wrapped*`,
+    and `dedupHash`, are produced on the device as defined in `docs/design/encryption-spec.md`
+    and are opaque to the server. Binary values are base64url without padding.
+
+    **Authentication.** Every operation except `GET /v1/health` needs a Firebase ID token in
+    `Authorization: Bearer <token>`. Requests also send `X-Device-Id` (from `POST /v1/devices`)
+    once the device is registered. All data is limited to the signed-in user; IDs belonging to
+    another user return `404`, never `403` (NFR-SEC-02).
+
+    **Errors.** Every error uses the `Error` schema. `code` is stable and meant for code;
+    `message` is for people.
+
+    **Realtime.** `wss://<host>/v1/realtime` signals changes, alerts and commands. See
+    `docs/design/architecture.md`, section 8. It is not described here because OpenAPI does not
+    cover WebSockets.
+
+    **Rate limits.** 60 requests per minute per device by default (NFR-SEC-04). Limited responses
+    are `429` with a `Retry-After` header.
+servers:
+  - url: http://localhost:8080
+    description: Local development
+  - url: https://secapper-api-staging.azurewebsites.net
+    description: Staging (planned)
+security:
+  - firebaseIdToken: []
+tags:
+  - name: Health
+  - name: Account
+    description: Profile, key bundle and usage (FR-ACC, FR-VLT)
+  - name: Devices
+    description: Signed-in devices and remote commands (FR-DEV, FR-RAN-05)
+  - name: Items
+    description: Encrypted files and folders (FR-FIL)
+  - name: Locks
+    description: Cloud locked folders (FR-LCK)
+  - name: Transfers
+    description: Chunked, resumable uploads and downloads (FR-FIL-06)
+  - name: Versions
+    description: Version history and restore (FR-SYNC-06, FR-SYNC-07)
+  - name: Sync
+    description: Change feed (FR-SYNC)
+  - name: Activity
+    description: Activity log and alerts (FR-ACT, FR-RAN, FR-AI-01)
+  - name: Insights
+    description: AI security score, recommendations and storage report (FR-AI)
+
+paths:
+  /v1/health:
+    get:
+      tags: [Health]
+      summary: Service health
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: Service is up
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version]
+                properties:
+                  status: { type: string, enum: [ok] }
+                  version: { type: string, example: 0.1.0 }
+
+  # ---------------------------------------------------------------- Account
+  /v1/account:
+    post:
+      tags: [Account]
+      summary: Create the Secapper profile after Firebase sign-up
+      description: Idempotent. The email must be verified in Firebase (FR-ACC-01).
+      operationId: createAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName: { type: string, maxLength: 80 }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '200':
+          description: Already existed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '403': { $ref: '#/components/responses/EmailNotVerified' }
+        default: { $ref: '#/components/responses/Error' }
+    get:
+      tags: [Account]
+      summary: Get the signed-in user's account
+      operationId: getAccount
+      responses:
+        '200':
+          description: Account
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [Account]
+      summary: Update profile settings
+      operationId: updateAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName: { type: string, maxLength: 80 }
+                aiFeatures: { $ref: '#/components/schemas/AiFeatureSettings' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Account]
+      summary: Request account deletion
+      description: Marks the account for deletion; all data is removed within 30 days (FR-ACC-06). Needs a token issued in the last 5 minutes.
+      operationId: deleteAccount
+      responses:
+        '202': { description: Deletion scheduled }
+        '401': { $ref: '#/components/responses/RecentSignInRequired' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/account/keys:
+    get:
+      tags: [Account]
+      summary: Get the key bundle
+      description: Used when opening the vault on a new device (FR-VLT-04). `404 vault_not_set_up` if the vault has no bundle yet.
+      operationId: getKeyBundle
+      responses:
+        '200':
+          description: Key bundle
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KeyBundle' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      tags: [Account]
+      summary: Store the first key bundle (vault setup)
+      description: Only allowed once; replacing keys uses the operations below (FR-VLT-01, FR-VLT-02).
+      operationId: createKeyBundle
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/KeyBundle' }
+      responses:
+        '201': { description: Stored }
+        '409': { $ref: '#/components/responses/Conflict' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/account/keys/passphrase:
+    put:
+      tags: [Account]
+      summary: Replace the passphrase wrapping (change passphrase or finish recovery)
+      description: |
+        Only `kdf` and `wrappedMasterKey` change (FR-VLT-05, FR-VLT-06). `expectedWrappedMasterKey`
+        is the value the client opened, so two devices changing the passphrase at once cannot
+        overwrite each other.
+      operationId: replacePassphraseWrap
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kdf, wrappedMasterKey, expectedWrappedMasterKey]
+              properties:
+                kdf: { $ref: '#/components/schemas/KdfParams' }
+                wrappedMasterKey: { $ref: '#/components/schemas/Envelope60' }
+                expectedWrappedMasterKey: { $ref: '#/components/schemas/Envelope60' }
+      responses:
+        '204': { description: Replaced }
+        '409': { $ref: '#/components/responses/Conflict' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/account/keys/recovery:
+    put:
+      tags: [Account]
+      summary: Replace the recovery key
+      description: Replaces the recovery wrapping, the recovery key pair and every locked folder's sealed key in one step (FR-VLT-07).
+      operationId: replaceRecoveryKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [wrappedMasterKeyRecovery, recoveryPublicKey, wrappedRecoveryPrivateKey, sealedFolderKeys]
+              properties:
+                wrappedMasterKeyRecovery: { $ref: '#/components/schemas/Envelope60' }
+                recoveryPublicKey: { $ref: '#/components/schemas/P256PublicKey' }
+                wrappedRecoveryPrivateKey: { $ref: '#/components/schemas/Envelope60' }
+                sealedFolderKeys:
+                  description: One entry for every locked folder the user has.
+                  type: array
+                  items:
+                    type: object
+                    required: [itemId, sealedFolderKey]
+                    properties:
+                      itemId: { $ref: '#/components/schemas/Uuid' }
+                      sealedFolderKey: { $ref: '#/components/schemas/SealedKey' }
+      responses:
+        '204': { description: Replaced }
+        '409':
+          description: The list of locked folders does not match the server's
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/account/usage:
+    get:
+      tags: [Account]
+      summary: Storage used and quota
+      operationId: getUsage
+      responses:
+        '200':
+          description: Usage
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Usage' }
+        default: { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- Devices
+  /v1/devices:
+    get:
+      tags: [Devices]
+      summary: List signed-in devices
+      operationId: listDevices
+      responses:
+        '200':
+          description: Devices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Device' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Devices]
+      summary: Register this device
+      description: Alerts the user's other devices (FR-DEV-03). Returns the ID to send as `X-Device-Id`.
+      operationId: registerDevice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, platform, appVersion]
+              properties:
+                name: { type: string, maxLength: 80, example: DESKTOP-ADIL }
+                platform: { $ref: '#/components/schemas/Platform' }
+                appVersion: { type: string, example: 2.0.0 }
+                pushToken: { type: string, description: FCM token (Android) }
+      responses:
+        '201':
+          description: Registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Device' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/devices/me:
+    patch:
+      tags: [Devices]
+      summary: Update this device (heartbeat, sync position, push token, sync pause)
+      operationId: updateCurrentDevice
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                lastSyncSeq: { type: integer, format: int64, minimum: 0 }
+                pushToken: { type: string }
+                appVersion: { type: string }
+                syncPaused: { type: boolean }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Device' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/devices/{deviceId}:
+    parameters:
+      - $ref: '#/components/parameters/DevicePath'
+    patch:
+      tags: [Devices]
+      summary: Rename a device
+      operationId: renameDevice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 80 }
+      responses:
+        '200':
+          description: Renamed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Device' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Devices]
+      summary: Sign a device out (remotely or itself)
+      description: The device's tokens are revoked and a `sign_out` command is queued so it deletes its stored keys (FR-DEV-02).
+      operationId: revokeDevice
+      responses:
+        '204': { description: Signed out }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/devices/{deviceId}/commands:
+    parameters:
+      - $ref: '#/components/parameters/DevicePath'
+    post:
+      tags: [Devices]
+      summary: Send a command to another device (remote panic lock)
+      operationId: sendDeviceCommand
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              properties:
+                type: { type: string, enum: [panic_lock] }
+      responses:
+        '202':
+          description: Queued; delivered over WebSocket or FCM
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceCommand' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/devices/me/commands:
+    get:
+      tags: [Devices]
+      summary: Commands waiting for this device
+      description: Checked at start-up in case the realtime message was missed.
+      operationId: listPendingCommands
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      responses:
+        '200':
+          description: Pending commands
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/DeviceCommand' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/devices/me/commands/{commandId}/ack:
+    post:
+      tags: [Devices]
+      summary: Confirm a command was carried out
+      operationId: ackCommand
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - name: commandId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/Uuid' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [result]
+              properties:
+                result: { type: string, enum: [done, failed] }
+                detail: { type: string, maxLength: 500 }
+      responses:
+        '204': { description: Recorded }
+        default: { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- Items
+  /v1/items:
+    get:
+      tags: [Items]
+      summary: List a folder
+      operationId: listItems
+      parameters:
+        - name: parentId
+          in: query
+          description: Folder to list. Omit for the vault root.
+          schema: { $ref: '#/components/schemas/Uuid' }
+        - name: trashed
+          in: query
+          description: List the trash instead (all trashed items, `parentId` ignored).
+          schema: { type: boolean, default: false }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Items
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ItemPage' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/items/folders:
+    post:
+      tags: [Items]
+      summary: Create a folder
+      operationId: createFolder
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [itemId, encName]
+              properties:
+                itemId:
+                  $ref: '#/components/schemas/Uuid'
+                  description: Chosen by the client, because it is part of the name's AAD (spec 5.2).
+                parentId: { $ref: '#/components/schemas/Uuid' }
+                encName: { $ref: '#/components/schemas/EncryptedName' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Item' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/items/{itemId}:
+    parameters:
+      - $ref: '#/components/parameters/ItemPath'
+    get:
+      tags: [Items]
+      summary: Get one item
+      operationId: getItem
+      responses:
+        '200':
+          description: Item
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Item' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [Items]
+      summary: Rename or move
+      description: |
+        Moving an item into or out of a locked folder changes which keys protect it, so the
+        client must send the re-encrypted name and the re-wrapped file keys for the item and
+        everything under it (`rewrap`). The server refuses a move across a lock boundary
+        without them.
+      operationId: updateItem
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                encName: { $ref: '#/components/schemas/EncryptedName' }
+                parentId:
+                  description: New parent; `null` for the vault root.
+                  oneOf:
+                    - $ref: '#/components/schemas/Uuid'
+                    - type: 'null'
+                rewrap: { $ref: '#/components/schemas/Rewrap' }
+                expectedSeq:
+                  type: integer
+                  format: int64
+                  description: The item's `seq` the client last saw; `409` if it changed since.
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Item' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Items]
+      summary: Move to trash, or delete forever
+      operationId: deleteItem
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - name: permanent
+          in: query
+          description: Delete forever. Only allowed for items already in the trash (FR-FIL-05).
+          schema: { type: boolean, default: false }
+      responses:
+        '204': { description: Trashed or deleted }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/items/{itemId}/restore:
+    parameters:
+      - $ref: '#/components/parameters/ItemPath'
+    post:
+      tags: [Items]
+      summary: Restore from trash
+      description: Restores to the original folder, or to the root if that folder is gone.
+      operationId: restoreItem
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      responses:
+        '200':
+          description: Restored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Item' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- Locks
+  /v1/items/{itemId}/lock:
+    parameters:
+      - $ref: '#/components/parameters/ItemPath'
+    put:
+      tags: [Locks]
+      summary: Lock a folder, or change its password
+      description: |
+        **Lock** (folder not locked yet): send `lock` and `rewrap` covering every item and
+        version under the folder; the server checks the lists are complete and applies them
+        atomically (spec 6.3, FR-LCK-02).
+
+        **Change password** (already locked): send only `lock` with the new `kdf` and
+        `wrappedFolderKey` and the same `sealedFolderKey`.
+      operationId: lockFolder
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lock]
+              properties:
+                lock: { $ref: '#/components/schemas/FolderLock' }
+                rewrap: { $ref: '#/components/schemas/Rewrap' }
+      responses:
+        '200':
+          description: Locked
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Item' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Locks]
+      summary: Remove a folder lock
+      description: The client proves it opened the folder by sending everything re-wrapped back to the vault keys (FR-LCK-06).
+      operationId: unlockFolder
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rewrap]
+              properties:
+                rewrap: { $ref: '#/components/schemas/Rewrap' }
+      responses:
+        '200':
+          description: Lock removed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Item' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/items/{itemId}/subtree-keys:
+    parameters:
+      - $ref: '#/components/parameters/ItemPath'
+    get:
+      tags: [Locks]
+      summary: Every name and wrapped file key under a folder
+      description: What the client needs to build a `rewrap` for locking, unlocking or a move across a lock boundary. Includes trashed items and all versions.
+      operationId: getSubtreeKeys
+      responses:
+        '200':
+          description: Subtree keys
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rewrap' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- Transfers
+  /v1/uploads:
+    post:
+      tags: [Transfers]
+      summary: Start an upload (new file or new version)
+      description: |
+        New file: send `itemId`, `parentId` and `encName`, and no `baseVersionId`.
+        New version: send `itemId` and `baseVersionId` (the version the change was based on).
+        If the current version is not `baseVersionId`, the server answers
+        `409 version_conflict` and the client keeps its copy as a conflicted copy (FR-SYNC-05).
+        Quota is checked here (FR-FIL-09).
+      operationId: startUpload
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StartUpload' }
+      responses:
+        '201':
+          description: Upload started
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UploadSession' }
+        '409':
+          description: '`version_conflict` or `item_exists`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: '`quota_exceeded` or `file_too_large` (over 2 GB)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/uploads/{uploadId}:
+    parameters:
+      - $ref: '#/components/parameters/UploadPath'
+    get:
+      tags: [Transfers]
+      summary: Upload status, for resuming
+      description: Lists chunks already in storage and gives fresh links for the rest.
+      operationId: getUpload
+      responses:
+        '200':
+          description: Upload session
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UploadSession' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Transfers]
+      summary: Cancel an upload
+      operationId: abortUpload
+      responses:
+        '204': { description: Cancelled; uploaded chunks are deleted }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/uploads/{uploadId}/complete:
+    parameters:
+      - $ref: '#/components/parameters/UploadPath'
+    post:
+      tags: [Transfers]
+      summary: Finish an upload and publish the version
+      description: The server checks every chunk is present with the expected size (plaintext + 16), then makes the version current and adds a change to the feed.
+      operationId: completeUpload
+      responses:
+        '200':
+          description: Published
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Version' }
+        '409':
+          description: '`chunks_missing` (with `details.missing`) or `version_conflict`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/items/{itemId}/versions/{versionId}/download:
+    parameters:
+      - $ref: '#/components/parameters/ItemPath'
+      - $ref: '#/components/parameters/VersionPath'
+    get:
+      tags: [Transfers]
+      summary: Links to download a version's chunks
+      operationId: getDownloadLinks
+      parameters:
+        - name: from
+          in: query
+          description: First chunk index, for resuming or streaming.
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: count
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
+      responses:
+        '200':
+          description: Chunk links
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [versionId, wrappedFileKey, chunkCount, chunkSize, size, chunks]
+                properties:
+                  versionId: { $ref: '#/components/schemas/Uuid' }
+                  wrappedFileKey: { $ref: '#/components/schemas/Envelope60' }
+                  chunkCount: { type: integer }
+                  chunkSize: { type: integer, example: 4194304 }
+                  size: { type: integer, format: int64 }
+                  chunks:
+                    type: array
+                    items: { $ref: '#/components/schemas/ChunkLink' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- Versions
+  /v1/items/{itemId}/versions:
+    parameters:
+      - $ref: '#/components/parameters/ItemPath'
+    get:
+      tags: [Versions]
+      summary: Version history of a file
+      operationId: listVersions
+      parameters:
+        - name: before
+          in: query
+          description: Only versions created before this time (used to restore after a ransomware alert, FR-RAN-04).
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Versions, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Version' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/items/{itemId}/versions/{versionId}/restore:
+    parameters:
+      - $ref: '#/components/parameters/ItemPath'
+      - $ref: '#/components/parameters/VersionPath'
+    post:
+      tags: [Versions]
+      summary: Make an old version current again
+      description: |
+        Creates a new version that points to the old version's chunks (no re-upload). The client
+        sends a `wrappedFileKey` for the new version ID, because the file key wrap is bound to the
+        version ID (spec 5.3).
+      operationId: restoreVersion
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newVersionId, wrappedFileKey]
+              properties:
+                newVersionId: { $ref: '#/components/schemas/Uuid' }
+                wrappedFileKey: { $ref: '#/components/schemas/Envelope60' }
+      responses:
+        '200':
+          description: Restored as a new version
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Version' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- Sync
+  /v1/changes:
+    get:
+      tags: [Sync]
+      summary: Change feed
+      description: |
+        Changes after `since`, in order. Each change carries the item's current state, so a client
+        only needs the latest entry per item. If `since` is older than the feed keeps (90 days),
+        the answer is `410 feed_expired` and the client lists the whole vault again
+        (FR-SYNC-03).
+      operationId: getChanges
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - name: since
+          in: query
+          required: true
+          schema: { type: integer, format: int64, minimum: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 500 }
+      responses:
+        '200':
+          description: Changes
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChangePage' }
+        '410':
+          description: '`feed_expired`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- Activity
+  /v1/activity:
+    get:
+      tags: [Activity]
+      summary: Activity log
+      operationId: listActivity
+      parameters:
+        - name: type
+          in: query
+          schema: { $ref: '#/components/schemas/ActivityType' }
+        - name: deviceId
+          in: query
+          schema: { $ref: '#/components/schemas/Uuid' }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Activity, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Activity' }
+                  nextCursor: { type: [string, 'null'] }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Activity]
+      summary: Report events that happen only on the device
+      description: |
+        Vault opens, failed folder unlocks, local lock changes and local threat detections.
+        Server-side events (sign-ins, uploads, deletions) are recorded by the server itself.
+      operationId: reportActivity
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  maxItems: 100
+                  items: { $ref: '#/components/schemas/ActivityInput' }
+      responses:
+        '202': { description: Accepted }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/activity/export:
+    get:
+      tags: [Activity]
+      summary: Export activity as CSV (FR-ACT-02)
+      operationId: exportActivity
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: CSV file
+          content:
+            text/csv:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/alerts:
+    get:
+      tags: [Activity]
+      summary: Alerts (ransomware, unusual activity, new devices)
+      operationId: listAlerts
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [open, confirmed, dismissed] }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Alerts, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Alert' }
+                  nextCursor: { type: [string, 'null'] }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Activity]
+      summary: Raise an alert from a device (ransomware detected on a PC)
+      description: Pushed to the user's other devices (FR-RAN-02).
+      operationId: raiseAlert
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, severity, startedAt, reasons]
+              properties:
+                kind: { type: string, enum: [ransomware] }
+                severity: { $ref: '#/components/schemas/Severity' }
+                score: { type: number, minimum: 0, maximum: 1 }
+                startedAt: { type: string, format: date-time }
+                reasons:
+                  type: array
+                  items: { type: string, maxLength: 200 }
+                affectedItemIds:
+                  type: array
+                  maxItems: 10000
+                  items: { $ref: '#/components/schemas/Uuid' }
+                actionsTaken:
+                  type: array
+                  items: { type: string, enum: [local_folders_locked, sync_paused] }
+      responses:
+        '201':
+          description: Recorded
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Alert' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/alerts/{alertId}:
+    parameters:
+      - name: alertId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    patch:
+      tags: [Activity]
+      summary: Answer an alert ("this was me" / "this wasn't me" / false alarm)
+      description: The answer becomes a label for the models (FR-RAN-06, FR-AI-01). `confirmed` on a sign-in alert signs that device out.
+      operationId: resolveAlert
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [confirmed, dismissed]
+                  description: '`confirmed` = real threat / not me; `dismissed` = false alarm / was me.'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Alert' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+
+  # ---------------------------------------------------------------- Insights
+  /v1/insights/security:
+    get:
+      tags: [Insights]
+      summary: Security score and ranked recommendations (FR-AI-04)
+      operationId: getSecurityInsights
+      responses:
+        '200':
+          description: Score and recommendations
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityInsights' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/insights/recommendations/{recommendationId}/dismiss:
+    post:
+      tags: [Insights]
+      summary: Hide a recommendation for 30 days
+      operationId: dismissRecommendation
+      parameters:
+        - name: recommendationId
+          in: path
+          required: true
+          schema: { type: string, example: enable_mfa }
+      responses:
+        '204': { description: Hidden }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/insights/storage:
+    get:
+      tags: [Insights]
+      summary: Storage report (FR-AI-06)
+      description: Item IDs only; the client decrypts the names to show them.
+      operationId: getStorageInsights
+      responses:
+        '200':
+          description: Storage report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StorageInsights' }
+        default: { $ref: '#/components/responses/Error' }
+
+components:
+  securitySchemes:
+    firebaseIdToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Firebase Authentication ID token (1 hour lifetime; the client SDK refreshes it).
+
+  parameters:
+    DeviceId:
+      name: X-Device-Id
+      in: header
+      required: true
+      description: This device's ID from `POST /v1/devices`. Revoked devices get `401 device_revoked`.
+      schema: { $ref: '#/components/schemas/Uuid' }
+    DevicePath:
+      name: deviceId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    ItemPath:
+      name: itemId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    VersionPath:
+      name: versionId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    UploadPath:
+      name: uploadId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    Cursor:
+      name: cursor
+      in: query
+      description: '`nextCursor` from the previous page.'
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: '`not_found`: does not exist, or belongs to another user'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: '`conflict`: changed since the client last saw it, or already exists'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Invalid:
+      description: '`invalid_rewrap` or `validation_failed`, with `details`'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    EmailNotVerified:
+      description: '`email_not_verified`'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RecentSignInRequired:
+      description: '`recent_sign_in_required`'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+    Base64Url:
+      type: string
+      pattern: '^[A-Za-z0-9_-]*$'
+      description: base64url without padding
+    Envelope60:
+      description: Envelope of a 32-byte key (nonce 12 + ciphertext 32 + tag 16 = 60 bytes → 80 chars).
+      allOf:
+        - $ref: '#/components/schemas/Base64Url'
+        - minLength: 80
+          maxLength: 80
+    SealedKey:
+      description: ECIES-sealed 32-byte key (125 bytes → 167 chars), spec 6.2.
+      allOf:
+        - $ref: '#/components/schemas/Base64Url'
+        - minLength: 167
+          maxLength: 167
+    P256PublicKey:
+      description: Uncompressed P-256 point (65 bytes → 87 chars).
+      allOf:
+        - $ref: '#/components/schemas/Base64Url'
+        - minLength: 87
+          maxLength: 87
+    EncryptedName:
+      description: Name envelope (28 + up to 255 bytes), spec 5.2.
+      allOf:
+        - $ref: '#/components/schemas/Base64Url'
+        - minLength: 39
+          maxLength: 378
+    DedupHash:
+      description: HMAC-SHA256 (32 bytes → 43 chars), spec 5.5.
+      allOf:
+        - $ref: '#/components/schemas/Base64Url'
+        - minLength: 43
+          maxLength: 43
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: version_conflict
+              description: |
+                Stable codes: `unauthenticated`, `device_revoked`, `email_not_verified`,
+                `recent_sign_in_required`, `not_found`, `conflict`, `version_conflict`,
+                `item_exists`, `chunks_missing`, `quota_exceeded`, `file_too_large`,
+                `invalid_rewrap`, `validation_failed`, `vault_not_set_up`, `feed_expired`,
+                `rate_limited`, `internal`.
+            message: { type: string }
+            details: { type: object, additionalProperties: true }
+            requestId: { type: string }
+
+    Platform:
+      type: string
+      enum: [windows, android]
+    Severity:
+      type: string
+      enum: [low, medium, high, critical]
+
+    KdfParams:
+      type: object
+      required: [algorithm, version, memoryKiB, iterations, parallelism, salt]
+      properties:
+        algorithm: { type: string, enum: [argon2id] }
+        version: { type: integer, enum: [19] }
+        memoryKiB: { type: integer, minimum: 65536 }
+        iterations: { type: integer, minimum: 3 }
+        parallelism: { type: integer, minimum: 1, maximum: 4 }
+        salt:
+          description: 16 bytes
+          allOf:
+            - $ref: '#/components/schemas/Base64Url'
+            - minLength: 22
+              maxLength: 22
+
+    KeyBundle:
+      type: object
+      description: Spec 4.4. Never contains an unwrapped key.
+      required: [formatVersion, kdf, wrappedMasterKey, wrappedMasterKeyRecovery, recoveryPublicKey, wrappedRecoveryPrivateKey]
+      properties:
+        formatVersion: { type: integer, enum: [1] }
+        kdf: { $ref: '#/components/schemas/KdfParams' }
+        wrappedMasterKey: { $ref: '#/components/schemas/Envelope60' }
+        wrappedMasterKeyRecovery: { $ref: '#/components/schemas/Envelope60' }
+        recoveryPublicKey: { $ref: '#/components/schemas/P256PublicKey' }
+        wrappedRecoveryPrivateKey: { $ref: '#/components/schemas/Envelope60' }
+
+    AiFeatureSettings:
+      type: object
+      description: FR-AI-08
+      properties:
+        anomalyDetection: { type: boolean, default: true }
+        recommendations: { type: boolean, default: true }
+        storageReport: { type: boolean, default: true }
+        organiser: { type: boolean, default: true }
+
+    Account:
+      type: object
+      required: [userId, email, vaultSetUp, mfaEnabled, quotaBytes, usedBytes, createdAt]
+      properties:
+        userId: { type: string, description: Firebase UID }
+        email: { type: string, format: email }
+        displayName: { type: string }
+        vaultSetUp: { type: boolean }
+        mfaEnabled: { type: boolean }
+        quotaBytes: { type: integer, format: int64 }
+        usedBytes: { type: integer, format: int64 }
+        aiFeatures: { $ref: '#/components/schemas/AiFeatureSettings' }
+        createdAt: { type: string, format: date-time }
+        deleteRequestedAt: { type: [string, 'null'], format: date-time }
+
+    Usage:
+      type: object
+      required: [quotaBytes, usedBytes, fileCount, versionBytes, trashBytes]
+      properties:
+        quotaBytes: { type: integer, format: int64 }
+        usedBytes: { type: integer, format: int64, description: Current versions + old versions + trash }
+        fileCount: { type: integer }
+        versionBytes: { type: integer, format: int64, description: Old versions only }
+        trashBytes: { type: integer, format: int64 }
+
+    Device:
+      type: object
+      required: [deviceId, name, platform, appVersion, current, lastSeenAt, createdAt]
+      properties:
+        deviceId: { $ref: '#/components/schemas/Uuid' }
+        name: { type: string }
+        platform: { $ref: '#/components/schemas/Platform' }
+        appVersion: { type: string }
+        current: { type: boolean, description: This is the calling device }
+        lastSyncSeq: { type: integer, format: int64 }
+        syncPaused: { type: boolean }
+        lastSeenAt: { type: string, format: date-time }
+        lastCountry: { type: string, description: ISO 3166 code, example: PK }
+        createdAt: { type: string, format: date-time }
+
+    DeviceCommand:
+      type: object
+      required: [commandId, type, createdAt]
+      properties:
+        commandId: { $ref: '#/components/schemas/Uuid' }
+        type: { type: string, enum: [panic_lock, sign_out] }
+        createdAt: { type: string, format: date-time }
+        deliveredAt: { type: [string, 'null'], format: date-time }
+        result: { type: [string, 'null'], enum: [done, failed, null] }
+
+    FolderLock:
+      type: object
+      description: Spec 6.1. Present only on locked folders.
+      required: [kdf, wrappedFolderKey, sealedFolderKey]
+      properties:
+        kdf: { $ref: '#/components/schemas/KdfParams' }
+        wrappedFolderKey: { $ref: '#/components/schemas/Envelope60' }
+        sealedFolderKey: { $ref: '#/components/schemas/SealedKey' }
+
+    Item:
+      type: object
+      required: [itemId, type, encName, seq, createdAt, updatedAt]
+      properties:
+        itemId: { $ref: '#/components/schemas/Uuid' }
+        parentId: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
+        type: { type: string, enum: [file, folder] }
+        encName: { $ref: '#/components/schemas/EncryptedName' }
+        lockId:
+          description: Nearest locked folder above (or this folder, if it is locked); `null` if the item uses vault keys.
+          oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }]
+        lock: { $ref: '#/components/schemas/FolderLock' }
+        currentVersion: { $ref: '#/components/schemas/Version' }
+        seq: { type: integer, format: int64 }
+        deletedAt: { type: [string, 'null'], format: date-time }
+        purgeAfter: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    ItemPage:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Item' }
+        nextCursor: { type: [string, 'null'] }
+
+    Version:
+      type: object
+      required: [versionId, itemId, size, chunkCount, chunkSize, wrappedFileKey, state, createdAt]
+      properties:
+        versionId: { $ref: '#/components/schemas/Uuid' }
+        itemId: { $ref: '#/components/schemas/Uuid' }
+        size: { type: integer, format: int64, description: Plaintext size in bytes }
+        chunkCount: { type: integer }
+        chunkSize: { type: integer, example: 4194304 }
+        wrappedFileKey: { $ref: '#/components/schemas/Envelope60' }
+        dedupHash: { $ref: '#/components/schemas/DedupHash' }
+        state: { type: string, enum: [uploading, complete] }
+        createdByDeviceId: { $ref: '#/components/schemas/Uuid' }
+        createdAt: { type: string, format: date-time }
+
+    Rewrap:
+      type: object
+      description: |
+        Re-encrypted names and re-wrapped file keys for an item and everything under it
+        (spec 6.3). The server rejects it with `422 invalid_rewrap` unless it covers exactly
+        the items and versions in that subtree.
+      required: [items, versions]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [itemId, encName]
+            properties:
+              itemId: { $ref: '#/components/schemas/Uuid' }
+              encName: { $ref: '#/components/schemas/EncryptedName' }
+        versions:
+          type: array
+          items:
+            type: object
+            required: [versionId, wrappedFileKey]
+            properties:
+              versionId: { $ref: '#/components/schemas/Uuid' }
+              wrappedFileKey: { $ref: '#/components/schemas/Envelope60' }
+
+    StartUpload:
+      type: object
+      required: [itemId, versionId, size, chunkCount, wrappedFileKey]
+      properties:
+        itemId: { $ref: '#/components/schemas/Uuid' }
+        versionId:
+          $ref: '#/components/schemas/Uuid'
+          description: Chosen by the client, because it is part of the chunk and file-key AAD.
+        parentId:
+          description: New file only; omit for the vault root.
+          $ref: '#/components/schemas/Uuid'
+        encName:
+          description: New file only.
+          $ref: '#/components/schemas/EncryptedName'
+        baseVersionId:
+          description: New version only. The version this change was based on.
+          $ref: '#/components/schemas/Uuid'
+        size: { type: integer, format: int64, minimum: 0, maximum: 2147483648 }
+        chunkCount: { type: integer, minimum: 1 }
+        wrappedFileKey: { $ref: '#/components/schemas/Envelope60' }
+        dedupHash: { $ref: '#/components/schemas/DedupHash' }
+
+    UploadSession:
+      type: object
+      required: [uploadId, itemId, versionId, chunkCount, receivedChunks, links, expiresAt]
+      properties:
+        uploadId: { $ref: '#/components/schemas/Uuid' }
+        itemId: { $ref: '#/components/schemas/Uuid' }
+        versionId: { $ref: '#/components/schemas/Uuid' }
+        chunkCount: { type: integer }
+        receivedChunks:
+          type: array
+          items: { type: integer }
+        links:
+          description: Write links for up to 100 missing chunks; call `GET /v1/uploads/{id}` for more.
+          type: array
+          items: { $ref: '#/components/schemas/ChunkLink' }
+        expiresAt: { type: string, format: date-time, description: The upload is abandoned after this (24 h) }
+
+    ChunkLink:
+      type: object
+      required: [index, url, expiresAt]
+      properties:
+        index: { type: integer }
+        url: { type: string, format: uri, description: Azure SAS URL for one blob, 15-minute lifetime (NFR-SEC-03) }
+        expiresAt: { type: string, format: date-time }
+
+    ChangePage:
+      type: object
+      required: [changes, latestSeq, hasMore]
+      properties:
+        changes:
+          type: array
+          items:
+            type: object
+            required: [seq, itemId, op, at]
+            properties:
+              seq: { type: integer, format: int64 }
+              itemId: { $ref: '#/components/schemas/Uuid' }
+              op:
+                type: string
+                enum: [create, update, rename, move, trash, restore, purge, lock, unlock]
+              at: { type: string, format: date-time }
+              deviceId: { $ref: '#/components/schemas/Uuid' }
+              item:
+                description: The item's state now; absent for `purge`.
+                $ref: '#/components/schemas/Item'
+        latestSeq: { type: integer, format: int64 }
+        hasMore: { type: boolean }
+
+    ActivityType:
+      type: string
+      enum:
+        - sign_in
+        - vault_open
+        - vault_open_failed
+        - upload
+        - download
+        - rename
+        - move
+        - trash
+        - restore
+        - purge
+        - version_restore
+        - folder_lock
+        - folder_unlock
+        - folder_unlock_failed
+        - local_lock
+        - local_unlock
+        - local_unlock_failed
+        - threat_detected
+        - device_added
+        - device_revoked
+        - passphrase_changed
+        - recovery_used
+        - mfa_changed
+
+    ActivityInput:
+      type: object
+      required: [type, at]
+      properties:
+        type: { $ref: '#/components/schemas/ActivityType' }
+        at: { type: string, format: date-time }
+        itemId: { $ref: '#/components/schemas/Uuid' }
+        count: { type: integer, minimum: 1, description: For batched events }
+
+    Activity:
+      type: object
+      required: [activityId, type, at]
+      properties:
+        activityId: { type: string }
+        type: { $ref: '#/components/schemas/ActivityType' }
+        at: { type: string, format: date-time }
+        deviceId: { $ref: '#/components/schemas/Uuid' }
+        deviceName: { type: string }
+        itemId: { $ref: '#/components/schemas/Uuid' }
+        country: { type: string }
+        count: { type: integer }
+
+    Alert:
+      type: object
+      required: [alertId, kind, severity, status, reasons, createdAt]
+      properties:
+        alertId: { $ref: '#/components/schemas/Uuid' }
+        kind: { type: string, enum: [anomaly, ransomware, new_device] }
+        severity: { $ref: '#/components/schemas/Severity' }
+        score: { type: number, minimum: 0, maximum: 1 }
+        status: { type: string, enum: [open, confirmed, dismissed] }
+        reasons:
+          type: array
+          items: { type: string }
+          example: [New device, Country never seen before (AE), 03:12 is outside usual hours]
+        deviceId: { $ref: '#/components/schemas/Uuid' }
+        startedAt: { type: string, format: date-time }
+        affectedItemIds:
+          type: array
+          items: { $ref: '#/components/schemas/Uuid' }
+        actionsTaken:
+          type: array
+          items: { type: string }
+        createdAt: { type: string, format: date-time }
+
+    SecurityInsights:
+      type: object
+      required: [score, recommendations, computedAt]
+      properties:
+        score: { type: integer, minimum: 0, maximum: 100 }
+        recommendations:
+          type: array
+          description: Highest impact first.
+          items:
+            type: object
+            required: [id, title, reason, impact]
+            properties:
+              id: { type: string, example: enable_mfa }
+              title: { type: string, example: Turn on two-step sign-in }
+              reason: { type: string, example: Anyone who learns your password can sign in. }
+              impact: { type: integer, description: Points added to the score when fixed, example: 20 }
+              action: { type: string, description: In-app route to the fix, example: settings/security/mfa }
+        openAlerts: { type: integer }
+        computedAt: { type: string, format: date-time }
+
+    StorageInsights:
+      type: object
+      required: [usage, duplicates, largest, stale, computedAt]
+      properties:
+        usage: { $ref: '#/components/schemas/Usage' }
+        duplicates:
+          type: array
+          description: Groups of files with the same content (same dedupHash).
+          items:
+            type: object
+            required: [itemIds, size, reclaimableBytes]
+            properties:
+              itemIds:
+                type: array
+                items: { $ref: '#/components/schemas/Uuid' }
+              size: { type: integer, format: int64 }
+              reclaimableBytes: { type: integer, format: int64 }
+        largest:
+          type: array
+          items:
+            type: object
+            required: [itemId, size]
+            properties:
+              itemId: { $ref: '#/components/schemas/Uuid' }
+              size: { type: integer, format: int64 }
+        stale:
+          type: array
+          description: Not downloaded or changed for 6 months.
+          items:
+            type: object
+            required: [itemId, size, lastUsedAt]
+            properties:
+              itemId: { $ref: '#/components/schemas/Uuid' }
+              size: { type: integer, format: int64 }
+              lastUsedAt: { type: string, format: date-time }
+        oldVersionBytes: { type: integer, format: int64 }
+        forecast:
+          type: object
+          properties:
+            fullAt: { type: [string, 'null'], format: date-time, description: Estimated date the quota is reached; null if not within a year }
+            dailyGrowthBytes: { type: integer, format: int64 }
+        computedAt: { type: string, format: date-time }

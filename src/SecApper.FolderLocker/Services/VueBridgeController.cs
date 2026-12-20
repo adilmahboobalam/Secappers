@@ -91,6 +91,11 @@ public class VueBridgeController
 
             object? result = await DispatchActionAsync(action, payload);
 
+            if (ChangesMonitoredFolders(action))
+            {
+                await RefreshRansomwareMonitoringSafeAsync();
+            }
+
             SendResponse(id, result, null);
         }
         catch (Exception ex)
@@ -202,7 +207,6 @@ public class VueBridgeController
                     {
                         _accessMonitor?.UnsuppressFolder(updated.FolderPath);
                         _accessMonitor?.RefreshLockedFolders();
-                        _ransomwareService.StartMonitoringFolder(updated);
                         return new { success = true, folder = MapFolder(updated) };
                     }
                 }
@@ -352,21 +356,30 @@ public class VueBridgeController
             // --- Ransomware ---
             case "ransomware.getStatus":
             {
-                var folders = await _db.GetAllFoldersAsync();
-                return new
-                {
-                    active = true,
-                    threatLevel = "LOW",
-                    monitoredFoldersCount = folders.Count,
-                    suspiciousEventsToday = 0,
-                    blockedProcessesCount = 0,
-                    monitoringEngine = "FileSystemWatcher + Heuristic Threat Scorer",
-                    recentAlerts = Array.Empty<object>()
-                };
+                // Make sure the count reflects folders unlocked from outside the bridge too.
+                await RefreshRansomwareMonitoringSafeAsync();
+                return await BuildRansomwareStatusAsync();
             }
 
             case "ransomware.toggle":
             {
+                bool enabled = payload.TryGetProperty("enabled", out var en) && en.GetBoolean();
+                await _db.SetSettingAsync(RansomwareProtectionService.ProtectionEnabledSettingKey, enabled ? "true" : "false");
+                await _db.AddSecurityEventAsync(new SecurityEvent
+                {
+                    EventType = enabled ? "RansomwareProtectionEnabled" : "RansomwareProtectionDisabled",
+                    Severity = enabled ? EventSeverity.Info : EventSeverity.Warning,
+                    Description = enabled
+                        ? "Ransomware protection switched on."
+                        : "Ransomware protection switched off. Unlocked folders are no longer watched.",
+                    ActionTaken = "Setting changed"
+                });
+                return true;
+            }
+
+            case "ransomware.dismissAlert":
+            {
+                // Alerts stay in the audit log; dismissing only hides them from the live list in the UI.
                 return true;
             }
 
@@ -826,6 +839,81 @@ public class VueBridgeController
             default:
                 throw new InvalidOperationException($"Unrecognized bridge action: {action}");
         }
+    }
+
+    /// <summary>Actions that can lock, unlock, add or remove a folder, or switch protection on or off.</summary>
+    private static bool ChangesMonitoredFolders(string action) =>
+        action is "folders.lock" or "folders.unlock" or "folders.removeProtection"
+            or "security.panicLock" or "recovery.repair" or "recovery.restoreAccess"
+            or "ransomware.toggle" or "settings.update" or "setup.complete" or "setup.reset";
+
+    private async Task RefreshRansomwareMonitoringSafeAsync()
+    {
+        try
+        {
+            await _ransomwareService.RefreshMonitoringAsync();
+        }
+        catch (Exception ex)
+        {
+            App.LogError("RefreshRansomwareMonitoring", ex);
+        }
+    }
+
+    private static readonly string[] ThreatEventTypes = { "RansomwareSuspiciousActivity", "RansomwareAutoLock" };
+
+    private async Task<object> BuildRansomwareStatusAsync()
+    {
+        string enabledSetting = await _db.GetSettingAsync(RansomwareProtectionService.ProtectionEnabledSettingKey, "true") ?? "true";
+        bool active = enabledSetting == "true";
+
+        var recentEvents = await _db.GetRecentSecurityEventsAsync(500);
+        var alerts = recentEvents
+            .Where(e => ThreatEventTypes.Contains(e.EventType))
+            .ToList();
+
+        DateTime todayStartUtc = DateTime.Today.ToUniversalTime();
+        int alertsToday = alerts.Count(e => e.CreatedAt >= todayStartUtc);
+
+        // The current threat level reflects the strongest alert in the last hour.
+        DateTime lastHour = DateTime.UtcNow.AddHours(-1);
+        var latestSeverity = alerts
+            .Where(e => e.CreatedAt >= lastHour)
+            .Select(e => e.Severity)
+            .DefaultIfEmpty(EventSeverity.Info)
+            .Max();
+        string threatLevel = latestSeverity switch
+        {
+            EventSeverity.Critical => "CRITICAL",
+            EventSeverity.High => "HIGH",
+            EventSeverity.Warning => "MEDIUM",
+            _ => "LOW"
+        };
+
+        var folderNames = (await _db.GetAllFoldersAsync()).ToDictionary(f => f.Id, f => f.FolderName);
+
+        return new
+        {
+            active,
+            threatLevel,
+            monitoredFoldersCount = _ransomwareService.MonitoredFolderCount,
+            suspiciousEventsToday = alertsToday,
+            blockedProcessesCount = 0,
+            monitoringEngine = "FileSystemWatcher + Heuristic Threat Scorer",
+            recentAlerts = alerts.Take(10).Select(e => new
+            {
+                id = e.Id,
+                folderId = e.FolderId,
+                folderName = e.FolderId != null && folderNames.TryGetValue(e.FolderId, out var n) ? n : null,
+                eventType = e.EventType,
+                processName = e.ProcessName,
+                processPath = e.ProcessPath,
+                processId = e.ProcessId,
+                description = e.Description,
+                createdAt = e.CreatedAt.ToString("o"),
+                severity = e.Severity.ToString(),
+                actionTaken = e.ActionTaken
+            })
+        };
     }
 
     private static object MapFolder(FolderRecord f)

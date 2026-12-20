@@ -104,6 +104,7 @@ public partial class MainWindow : Window
                 {
                     _accessMonitor?.UnsuppressFolder(folder.FolderPath);
                     _accessMonitor?.RefreshLockedFolders();
+                    await RefreshRansomwareMonitoringAsync();
 
                     _trayService.ShowNotification(
                         "SecApper Auto-Lock",
@@ -156,7 +157,13 @@ public partial class MainWindow : Window
         }
         _explorerWindowMonitor.Start();
 
+        // 4. Ransomware protection: live alerts, automatic lockdown, and watchers kept in step with folder state
+        _ransomwareService.ThreatDetected += OnThreatDetected;
+        _ = RefreshRansomwareMonitoringAsync();
+
         _trayService.OpenRequested += RestoreWindow;
+        _trayService.LockAllRequested += () => _ = RunTrayLockAsync(panic: false);
+        _trayService.PanicLockRequested += () => _ = RunTrayLockAsync(panic: true);
         _trayService.ExitRequested += () =>
         {
             _isExplicitExit = true;
@@ -321,6 +328,7 @@ public partial class MainWindow : Window
                     _explorerWindowMonitor.TrackFolderWindow(folder.Id, folder.FolderPath);
                     _accessMonitor.UnsuppressFolder(folder.FolderPath);
                     _accessMonitor.RefreshLockedFolders();
+                    await RefreshRansomwareMonitoringAsync();
                 }
             }
             else
@@ -380,6 +388,104 @@ public partial class MainWindow : Window
         }
         catch
         {
+        }
+    }
+
+    private async Task RefreshRansomwareMonitoringAsync()
+    {
+        try
+        {
+            await _ransomwareService.RefreshMonitoringAsync();
+        }
+        catch (Exception ex)
+        {
+            App.LogError("RefreshRansomwareMonitoring", ex);
+        }
+    }
+
+    /// <summary>
+    /// Raised on a background thread by the ransomware monitor. Every alert is shown in the tray and
+    /// the UI. A Critical alert also locks every unlocked folder, so the attack cannot reach them.
+    /// </summary>
+    private void OnThreatDetected(object? sender, ThreatAlert alert)
+    {
+        _ = Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                bool critical = alert.Assessment.Level == ThreatLevel.Critical;
+                int lockedCount = 0;
+
+                if (critical)
+                {
+                    lockedCount = await _ransomwareService.LockAllFoldersAsync();
+                    _accessMonitor.RefreshLockedFolders();
+                    await RefreshRansomwareMonitoringAsync();
+
+                    await _db.AddSecurityEventAsync(new SecurityEvent
+                    {
+                        FolderId = alert.FolderId,
+                        EventType = "RansomwareAutoLock",
+                        Severity = EventSeverity.Critical,
+                        Description = $"Critical ransomware activity in '{Path.GetFileName(alert.FolderPath)}'. Locked {lockedCount} unlocked folder(s) automatically.",
+                        ActionTaken = "Automatic lockdown"
+                    });
+                }
+
+                string folderName = Path.GetFileName(alert.FolderPath.TrimEnd('\\'));
+                _trayService.ShowNotification(
+                    critical ? "Ransomware attack blocked" : "Suspicious file activity",
+                    critical
+                        ? $"Critical activity in '{folderName}'. {lockedCount} folder(s) locked."
+                        : $"Unusual activity in '{folderName}': {string.Join("; ", alert.Assessment.Indicators)}",
+                    System.Windows.Forms.ToolTipIcon.Warning);
+
+                _bridge?.SendEvent("ransomwareAlert", new
+                {
+                    folderId = alert.FolderId,
+                    folderPath = alert.FolderPath,
+                    folderName,
+                    score = alert.Assessment.Score,
+                    threatLevel = alert.Assessment.Level.ToString().ToUpperInvariant(),
+                    indicators = alert.Assessment.Indicators,
+                    affectedFilesCount = alert.Assessment.AffectedFilesCount,
+                    processName = alert.ProcessName,
+                    autoLocked = critical,
+                    lockedCount,
+                    detectedAt = alert.Timestamp.ToString("o")
+                });
+
+                if (critical)
+                {
+                    _bridge?.SendEvent("folderChanged", new { id = alert.FolderId, status = FolderStatus.Locked.ToString() });
+                }
+            }
+            catch (Exception ex)
+            {
+                App.LogError("OnThreatDetected", ex);
+            }
+        });
+    }
+
+    private async Task RunTrayLockAsync(bool panic)
+    {
+        try
+        {
+            int count = panic
+                ? await _ransomwareService.PanicLockAllAsync()
+                : await _ransomwareService.LockAllFoldersAsync();
+
+            _accessMonitor.RefreshLockedFolders();
+            await RefreshRansomwareMonitoringAsync();
+
+            _trayService.ShowNotification(
+                panic ? "Panic Lock" : "Lock All",
+                $"{count} folder(s) locked.");
+            _bridge?.SendEvent("folderChanged", new { id = (string?)null, status = FolderStatus.Locked.ToString() });
+        }
+        catch (Exception ex)
+        {
+            App.LogError(panic ? "TrayPanicLock" : "TrayLockAll", ex);
         }
     }
 

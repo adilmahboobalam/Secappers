@@ -53,6 +53,16 @@ public interface IRansomwareProtectionService : IDisposable
     void StopMonitoringFolder(string folderId);
     void StopAllMonitoring();
     bool IsMonitoring(string folderId);
+    int MonitoredFolderCount { get; }
+
+    /// <summary>
+    /// Brings the watchers in line with the database: watches every registered folder that is
+    /// unlocked and present on disk while protection is switched on, and stops the rest.
+    /// Locked folders are not watched: their deny rules already block writes, and they also block
+    /// the watcher itself. Call after any lock, unlock or setting change.
+    /// </summary>
+    Task RefreshMonitoringAsync();
+
     Task<int> LockAllFoldersAsync();
     Task<int> PanicLockAllAsync();
 }

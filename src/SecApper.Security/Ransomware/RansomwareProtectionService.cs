@@ -20,8 +20,15 @@ public class RansomwareProtectionService : IRansomwareProtectionService
 
     private readonly ConcurrentDictionary<string, (FileSystemWatcher Watcher, ProtectionPolicy Policy, FolderRecord Folder)> _monitoredFolders = new();
     private readonly ConcurrentQueue<FileActivityEvent> _eventQueue = new();
+    private readonly ConcurrentDictionary<string, DateTime> _lastAlertAt = new();
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private readonly Timer _evaluationTimer;
     private bool _isDisposed;
+
+    public const string ProtectionEnabledSettingKey = "RansomwareProtectionEnabled";
+
+    /// <summary>One alert per folder in this period, so a running attack does not raise an alert every second.</summary>
+    public static readonly TimeSpan AlertCooldown = TimeSpan.FromSeconds(30);
 
     public event EventHandler<ThreatAlert>? ThreatDetected;
 
@@ -110,6 +117,51 @@ public class RansomwareProtectionService : IRansomwareProtectionService
         return _monitoredFolders.ContainsKey(folderId);
     }
 
+    public int MonitoredFolderCount => _monitoredFolders.Count;
+
+    public async Task RefreshMonitoringAsync()
+    {
+        if (_isDisposed) return;
+
+        await _refreshLock.WaitAsync();
+        try
+        {
+            string enabled = await _databaseService.GetSettingAsync(ProtectionEnabledSettingKey, "true") ?? "true";
+            if (!string.Equals(enabled, "true", StringComparison.OrdinalIgnoreCase))
+            {
+                StopAllMonitoring();
+                return;
+            }
+
+            var folders = await _databaseService.GetAllFoldersAsync();
+            var shouldWatch = folders
+                .Where(f => f.Status == FolderStatus.Unlocked && Directory.Exists(f.FolderPath))
+                .ToDictionary(f => f.Id);
+
+            foreach (var folderId in _monitoredFolders.Keys)
+            {
+                if (!shouldWatch.ContainsKey(folderId))
+                {
+                    StopMonitoringFolder(folderId);
+                }
+            }
+
+            foreach (var folder in shouldWatch.Values)
+            {
+                if (_monitoredFolders.ContainsKey(folder.Id)) continue;
+
+                var policy = await _databaseService.GetPolicyForFolderAsync(folder.Id);
+                if (policy != null && !policy.ProtectionEnabled) continue;
+
+                StartMonitoringFolder(folder, policy);
+            }
+        }
+        finally
+        {
+            _refreshLock.Release();
+        }
+    }
+
     private void EvaluateActivityEvents(object? state)
     {
         if (_isDisposed || _eventQueue.IsEmpty) return;
@@ -139,6 +191,13 @@ public class RansomwareProtectionService : IRansomwareProtectionService
             var assessment = _threatScoringService.EvaluateEvents(group, entry.Policy);
             if (assessment.Score >= 50)
             {
+                DateTime now = DateTime.UtcNow;
+                if (_lastAlertAt.TryGetValue(entry.Folder.Id, out var last) && now - last < AlertCooldown)
+                {
+                    continue;
+                }
+                _lastAlertAt[entry.Folder.Id] = now;
+
                 // Suspicious or high threat detected
                 var (pName, pid, pPath) = _processMonitorService.GetCurrentActiveProcessContext();
 

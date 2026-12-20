@@ -86,6 +86,21 @@ export interface RansomwareStatus {
   recentAlerts: SecurityEvent[];
 }
 
+/** Pushed by the native app as the `ransomwareAlert` event. */
+export interface RansomwareAlertPayload {
+  folderId: string;
+  folderPath: string;
+  folderName: string;
+  score: number;
+  threatLevel: ThreatLevel;
+  indicators: string[];
+  affectedFilesCount: number;
+  processName?: string;
+  autoLocked: boolean;
+  lockedCount: number;
+  detectedAt: string;
+}
+
 export interface SystemSecurityStatus {
   status: 'PROTECTED' | 'ATTENTION' | 'CRITICAL';
   statusText: string;

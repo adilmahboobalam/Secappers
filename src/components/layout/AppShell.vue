@@ -12,7 +12,8 @@ import { useEventStore } from '../../stores/events';
 import { useRansomwareStore } from '../../stores/ransomware';
 import { useSettingsStore } from '../../stores/settings';
 import { useUserStore } from '../../stores/user';
-import type { FolderRecord } from '../../types';
+import { useToast } from '../../composables/useToast';
+import type { FolderRecord, RansomwareAlertPayload } from '../../types';
 
 const securityStore = useSecurityStore();
 const folderStore = useFolderStore();
@@ -20,6 +21,7 @@ const eventStore = useEventStore();
 const ransomwareStore = useRansomwareStore();
 const settingsStore = useSettingsStore();
 const userStore = useUserStore();
+const toast = useToast();
 
 // Double-click intercept unlock popup
 const interceptUnlockFolder = ref<FolderRecord | null>(null);
@@ -49,6 +51,24 @@ onMounted(async () => {
   nativeBridge.on('folderChanged', async () => {
     await folderStore.refreshFolders();
     await securityStore.refreshStatus();
+  });
+
+  // Live ransomware alerts raised by the native monitor
+  nativeBridge.on('ransomwareAlert', async (alert: RansomwareAlertPayload) => {
+    const message = alert.autoLocked
+      ? `Critical activity in "${alert.folderName}". ${alert.lockedCount} folder(s) were locked automatically.`
+      : `Unusual activity in "${alert.folderName}": ${alert.indicators.join('; ')}`;
+    toast.show({
+      type: alert.autoLocked ? 'error' : 'warning',
+      title: alert.autoLocked ? 'Ransomware attack blocked' : 'Suspicious file activity',
+      message,
+      duration: 0,
+    });
+    await Promise.allSettled([
+      ransomwareStore.refreshStatus(),
+      eventStore.refreshEvents(),
+      securityStore.refreshStatus(),
+    ]);
   });
 });
 </script>

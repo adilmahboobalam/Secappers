@@ -1,190 +1,374 @@
 # SecApper — Folder Locker & Windows Security Engine
 
 <p align="center">
-  <img src="src/SecApper.FolderLocker/Resources/logo.png" alt="SecApper Logo" width="220" />
+  <img src="src/SecApper.FolderLocker/Resources/logo.png" alt="SecApper logo" width="220" />
 </p>
 
 <p align="center">
   <strong>SECURE YOUR WORLD</strong><br />
-  <em>Commercial-Grade Offline-First Folder Security &amp; Ransomware Protection for Windows 10 / 11</em>
+  <em>Offline-first folder protection and ransomware monitoring for Windows 10 and Windows 11</em>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-122D55.svg" alt="Platform" />
   <img src="https://img.shields.io/badge/.NET-8.0--windows-512BD4.svg" alt=".NET 8" />
-  <img src="https://img.shields.io/badge/Security-Native%20NTFS%20ACL-C5202B.svg" alt="Security" />
-  <img src="https://img.shields.io/badge/Tests-31%2F31%20Passed-16A34A.svg" alt="Tests" />
-  <img src="https://img.shields.io/badge/Architecture-Offline--First-0E2547.svg" alt="Offline-First" />
+  <img src="https://img.shields.io/badge/Storage-SQLite-0E2547.svg" alt="SQLite" />
+  <img src="https://img.shields.io/badge/Security-Native%20NTFS%20ACL-C5202B.svg" alt="NTFS ACL" />
+  <img src="https://img.shields.io/badge/UI-Vue%203%20%2B%20WPF-42B883.svg" alt="Vue and WPF" />
 </p>
-
----
 
 ## Overview
 
-**SecApper** is a desktop cybersecurity application engineered for Windows 10 and Windows 11. It provides offline folder access protection using native Windows NTFS Access Control Lists (ACLs), cryptographic password verification, real-time ransomware heuristic monitoring, automatic state recovery, and secure in-place live updates.
+SecApper is a Windows desktop security application that combines:
 
-Unlike simple hiding or obfuscation tools, SecApper enforces filesystem-level security descriptors: locked folders cannot be accessed, read, or modified by unauthorized local users, background processes, or malware without authentication.
+- Native NTFS Access Control List (ACL) folder protection
+- Password and Master PIN authentication
+- Windows Explorer context-menu and double-click integration
+- Real-time ransomware-style file activity monitoring
+- Crash-safe recovery and permission restoration
+- A local SQLite audit trail and application database
+- Checked, integrity-verifying software updates
+- A modern Vue 3 interface hosted inside WPF by Microsoft WebView2
 
----
+SecApper is designed to keep folder protection and monitoring available without cloud services. Internet access is only needed for update checks and update downloads.
 
-## Key Features
+## Implemented Features
 
-### 1. Native Windows NTFS Access Control
-- **True Filesystem Restriction**: Strips inheritance and injects Deny access control entries (ACEs) for `Read`, `Write`, `ListDirectory`, `Delete`, and `Execute`.
-- **Non-Destructive Enforcement**: Locking never moves, compresses, or deletes your files. Unlocking accurately restores original Security Descriptor Definition Language (SDDL) permissions.
-- **Custom Desktop Indicators**: Updates folder icon descriptors to indicate locked status via Windows Shell.
+### NTFS folder protection
 
-### 2. Active Explorer Double-Click Interception
-- **Seamless User Experience**: When a user double-clicks a locked folder in Windows Explorer, SecApper intercepts the access denial and automatically displays the centered **Unlock Folder** dialog.
-- **Auto-Open on Authentication**: Entering the correct password unlocks the directory and opens it in Windows Explorer immediately.
+- Locks folders with native Windows filesystem access rules.
+- Denies read and execute, modify, list, create, delete, subdirectory deletion, and permission-change rights for restricted Windows principals.
+- Backs up the original Security Descriptor Definition Language (SDDL), owner, group, inheritance state, and backup hash before locking.
+- Verifies the filesystem state after applying the lock.
+- Automatically attempts to roll back permissions if locking or verification fails.
+- Restores the original ACL or uses a rule-removal/DACL fallback when normal restoration fails.
+- Applies a locked-folder desktop icon and removes or restores that icon with the protection state.
+- Prevents protected folders from being placed inside Windows or SecApper system directories.
+- Rejects duplicate paths and folders nested inside or above an already registered folder.
 
-### 3. Real-Time Ransomware Protection
-- **FileSystemWatcher Heuristics**: Monitors protected folders in real time for suspicious mass file modifications, rapid renaming, and extension tampering.
-- **Threat Scoring & Alerting**: Computes multi-factor threat scores and logs security events with process attribution (`ProcessId`, `ProcessPath`).
-- **Emergency Panic Lock**: Instantly secures all registered folders upon heuristic threat detection or via system tray shortcut.
+### Authentication
 
-### 4. Recovery Center & Integrity Verification
-- **SDDL Permission Backups**: Stores cryptographic hashes and original ACL descriptors in an offline SQLite database.
-- **Consistency Scanner**: Detects interrupted operations (e.g., unexpected system shutdowns) and provides one-click `Repair Protection` and `Restore Access` routines.
+- Folder passwords require at least six characters.
+- Password credentials use PBKDF2-HMAC-SHA256 with 310,000 iterations, a 32-byte random salt, and fixed-time hash comparison.
+- A Master PIN can unlock folders and protect newly registered folders.
+- Master PINs require 4–32 characters, are PBKDF2-hashed, and can be changed after verifying the current PIN.
+- Failed unlock attempts are recorded in the local security event log.
+- The password supplied for a folder and the Master PIN are both accepted during unlock.
 
-### 5. Live Online Software Updates
-- **In-Place Upgrades**: Checks remote manifest endpoints for verified updates without third-party dependencies.
-- **Cryptographic Verification**: Validates downloaded update payloads against SHA-256 signatures before execution.
-- **Data Protection Guarantee**: Preserves local databases, encrypted credentials, folder registrations, and security logs through all updates.
-- **Offline Resilience**: If no internet connection is present, SecApper continues running without interruption.
+### Windows Explorer integration
 
-### 6. Modern Cybersecurity Desktop Interface
-- **Brand Identity**: Built using SecApper's Deep Navy (`#122D55`) and Security Red (`#C5202B`) brand system.
-- **Unified Navigation**: Fixed 260px left sidebar featuring Dashboard, Folder Locker, Protected Folders, Ransomware Protection, Security Events, Recovery, Updates, and Settings.
-- **Audit Logging**: Searchable and filterable security event logs with CSV export.
+- Adds **Lock with SecApper** and **Unlock with SecApper** Explorer context-menu entries.
+- Registers app paths and optional Start With Windows behavior.
+- Detects access-denied dialogs created by Windows Explorer after a locked folder is double-clicked.
+- Supports both Windows 10 and Windows 11 foreground and top-level dialog layouts.
+- Dismisses recognized Explorer dialogs and opens a centered SecApper unlock dialog.
+- Tracks the Explorer window opened after a folder unlock.
+- Automatically re-locks a folder when its tracked Explorer window closes.
+- Uses a light foreground-window polling loop rather than system-wide UI hooks.
 
----
+### Ransomware and suspicious activity protection
 
-## Solution Architecture
+- Watches every registered folder while it is **unlocked** (locked folders are already write-protected by their deny rules). Watchers start with the app and follow each lock and unlock.
+- Uses `FileSystemWatcher` with subdirectory monitoring for file changes, creation, deletion, renaming, writes, and size changes.
+- Evaluates the activity collected each second.
+- Detects mass modifications, rapid renaming, suspicious extensions, and unusual activity volume.
+- Calculates threat level and threat indicators through a configurable scoring service.
+- Shows live alerts in the app and the system tray, at most one per folder every 30 seconds.
+- On a **Critical** alert, automatically locks every unlocked folder.
+- Records the foreground process when a threat is raised (this is a hint, not proof of the cause).
+- Can be switched on and off from the Ransomware Protection page.
+- Stores ransomware alerts and process details in the security event database.
+- Provides a global **Panic Lock** that locks every registered folder.
+- Provides separate **Lock All** behavior for currently unlocked folders.
+- Ignores `desktop.ini` changes generated for folder icons.
 
-```
+### Recovery Center
+
+- Maintains an operation journal for lock and unlock transitions.
+- Marks incomplete, interrupted, and transient states for recovery.
+- Detects discrepancies between database status and actual NTFS filesystem access.
+- Identifies missing folders and marks their status as `Missing`.
+- Repairs protection by reapplying and verifying the locked ACL.
+- Restores access using the latest saved permission backup.
+- Supports permission backup verification and database consistency checks.
+- Migrates legacy database copies from `%ProgramData%\SecApper\FolderLocker` into the current user data location.
+
+### Security event audit
+
+- Records folder locks, unlocks, failed unlocks, ACL failures, recovery actions, panic locks, and ransomware alerts.
+- Stores severity, folder ID, process name/path/PID, description, action taken, and timestamp.
+- Provides searchable, filterable event views in the dashboard UI.
+- Supports clearing event history and exporting events as CSV.
+
+### Dashboard and application interface
+
+The Vue interface is organized into:
+
+- **Dashboard** — security overview and shortcut actions
+- **Folder Locker** — add and lock folders
+- **Protected Folders** — list, inspect, unlock, open, and remove protection
+- **Ransomware Protection** — status and protection controls
+- **Security Events** — audit event review and export
+- **Recovery** — inconsistency scan and repair tools
+- **Updates** — update check, download, and installation
+- **Settings** — application preferences and system integration
+- **About** — application identity and version information
+
+Additional interface behavior includes:
+
+- First-run setup and dynamic setup wizard
+- Profile name and application preference storage
+- Master PIN setup, verification, and replacement
+- Toast notifications, loading/empty/error states, confirmation dialogs, and folder detail dialogs
+- Hash-history navigation using Vue Router
+- Browser fallback state for UI development outside WebView2
+
+### System tray and background operation
+
+- Runs as a single application instance using a named mutex.
+- Minimizes window closure to the tray instead of ending the application.
+- Provides Open, Lock All, Panic Lock, and Exit actions.
+- Keeps Explorer monitoring and ransomware monitoring running in the background.
+- Supports `--background`, `--unlock`, and pending-command startup handling.
+- Displays tray notifications for auto-lock and other application actions.
+- Handles startup and unhandled application exceptions in the tray process.
+
+### Live updates
+
+- Checks a JSON manifest for newer semantic versions.
+- Supports startup, daily, and weekly automatic-check frequency settings.
+- Allows a manual update check and a configurable manifest URL.
+- Requires HTTPS for remote manifests and update packages; loopback/file URLs are allowed for testing.
+- Detects and rejects HTML, malformed JSON, invalid manifests, and unavailable servers.
+- Downloads updates asynchronously with progress reporting.
+- Verifies the downloaded package SHA-256 value before installation.
+- Provides a standalone `SecApper.Updater.exe` bootstrap process.
+- Backs up existing application files before extraction/replacement.
+- Restores the previous files if package replacement fails.
+- Restarts SecApper after a successful update.
+- Stores update packages and updater logs outside the protected application database.
+
+## Application Architecture
+
+```text
 SecApperFolderLocker.sln
-│
-├── src/
-│   ├── SecApper.Security/             # Core security engine library
-│   │   ├── Data/                      # SQLite persistence (DatabaseService)
-│   │   ├── Models/                    # FolderRecord, SecurityEvent, ProtectionPolicy
-│   │   ├── Ransomware/                # Heuristics, ThreatScoring, FileSystemWatcher
-│   │   ├── Recovery/                  # RecoveryService & SDDL backup verification
-│   │   ├── Security/                  # AclService, FolderLockService, PasswordService
-│   │   ├── Services/                  # PathValidator, ProcessMonitor, IconService
-│   │   └── Updates/                   # UpdateService, ManifestParser, Verification
-│   │
-│   ├── SecApper.Updater/              # Standalone updater helper process
-│   │   └── Program.cs                 # Process termination, payload extraction & restart
-│   │
-│   └── SecApper.FolderLocker/         # WPF Desktop GUI application
-│       ├── Resources/                 # Official logo.png, app.ico, vector geometries
-│       ├── Services/                  # AccessMonitor, ExplorerIntegration, TrayService
-│       ├── ViewModels/                # MainViewModel, FolderItemViewModel, DialogViewModels
-│       └── Views/                     # MainWindow, UnlockDialog, LockFolderDialog, etc.
-│
-├── tests/
-│   └── SecApper.FolderLocker.Tests/   # Unit & integration tests (31 test suites)
-│
-└── installer/
-    ├── SecApperFolderLocker.iss       # Inno Setup 6 packaging configuration
-    └── output/                        # Compiled setup executables
+|
+|-- src/
+|   |-- SecApper.Security/
+|   |   |-- Data/          # SQLite database and schema migration
+|   |   |-- Models/        # Folder, event, policy, backup, journal, settings models
+|   |   |-- Security/      # ACL, lock/unlock, password, PIN, permission backup
+|   |   |-- Ransomware/    # FileSystemWatcher, threat scoring, process context
+|   |   |-- Recovery/      # Crash-state scanning and permission recovery
+|   |   |-- Services/      # Path validation and folder icon services
+|   |   \-- Updates/       # Manifest parsing, downloads, SHA-256, semantic versions
+|   |
+|   |-- SecApper.Updater/  # Standalone ZIP/EXE replacement and rollback process
+|   |
+|   \-- SecApper.FolderLocker/
+|       |-- App.xaml.cs    # Single-instance startup and exception handling
+|       |-- MainWindow.xaml # WPF host for WebView2
+|       |-- Services/      # Vue-to-.NET bridge, tray, Explorer, access monitor
+|       |-- Views/         # Native WPF dialogs
+|       |-- ViewModels/    # Dialog and view-model support
+|       |-- Resources/     # Icons and branding
+|       \-- wwwroot/       # Built Vue application
+|
+|-- src/SecApper.FolderLocker.Tests/
+|   # xUnit unit and integration coverage
+|
+|-- installer/
+|   |-- SecApperFolderLocker.iss
+|   \-- output/
+|
+|-- src/                 # Vue source files
+|   |-- components/
+|   |-- composables/
+|   |-- router/
+|   |-- services/
+|   |-- stores/
+|   |-- types/
+|   \-- views/
+|
+|-- latest.json           # Public update manifest
+|-- UPDATE_RELEASE_GUIDE.md
+\-- run.bat
 ```
 
----
+## Technology Stack
 
-## Getting Started
+| Area | Technology |
+|---|---|
+| Desktop host | WPF on .NET 8 (`net8.0-windows`) |
+| Embedded UI | Vue 3.5, TypeScript 5.7, Vite 6, Pinia |
+| Styling | Tailwind CSS 3 |
+| Icons | Lucide Vue Next |
+| Native bridge | WebView2 plus JSON messages |
+| Persistence | Microsoft.Data.Sqlite |
+| Windows security | `System.Security.AccessControl` and NTFS ACL APIs |
+| Ransomware heuristics | `FileSystemWatcher` and process context inspection |
+| Updates | `HttpClient`, SHA-256, semantic version parsing |
+| Installer | Inno Setup 6 |
+| Tests | xUnit, Microsoft.NET.Test.Sdk |
 
-### Prerequisites
-- **Operating System**: Windows 10 or Windows 11 (64-bit)
-- **Filesystem**: NTFS (required for Windows Access Control Lists)
-- **Development SDK**: [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (Windows Desktop workload)
-- **Installer Tool** *(Optional)*: [Inno Setup 6](https://jrsoftware.org/isdl.php)
+## Data and Storage
 
----
+The default application database is:
 
-### Build from Source
-
-1. **Clone the repository**:
-   ```bash
-   git clone <repository-url>
-   cd Secapper
-   ```
-
-2. **Restore dependencies**:
-   ```bash
-   dotnet restore SecApperFolderLocker.sln
-   ```
-
-3. **Build the solution**:
-   ```bash
-   dotnet build SecApperFolderLocker.sln -c Release
-   ```
-
-4. **Run test suite**:
-   ```bash
-   dotnet test SecApperFolderLocker.sln
-   ```
-   *All 31 unit and integration tests should pass.*
-
----
-
-### Publish Self-Contained Release
-
-To generate the standalone executable bundle (no separate .NET runtime installation required on client machines):
-
-```bash
-dotnet publish src/SecApper.FolderLocker/SecApper.FolderLocker.csproj -c Release -r win-x64 --self-contained -o publish
+```text
+%LOCALAPPDATA%\SecApper\FolderLocker\locker.db
 ```
 
-The compiled application files will be written to `publish/SecApper.FolderLocker.exe`.
+It stores registered folders, password/PIN credentials, original ACL backups, protection policies, security events, operation journal entries, setup state, and application settings.
 
----
+Additional locations include:
 
-### Compile Windows Installer
+```text
+%LOCALAPPDATA%\SecApper\FolderLocker\logs\
+%LOCALAPPDATA%\SecApper\FolderLocker\updates\
+%LOCALAPPDATA%\SecApper\FolderLocker\pending_command.txt
+%CommonProgramData%\SecApper\FolderLocker\icons\
+```
 
-To build the Inno Setup installer:
+The database service can migrate legacy data from:
+
+```text
+%CommonProgramData%\SecApper\FolderLocker\locker.db
+```
+
+`SecApper` does not require cloud telemetry or a remote account. Folder names and security events remain in local storage.
+
+## Prerequisites
+
+- Windows 10 or Windows 11 x64
+- NTFS-formatted target folders
+- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) with Windows desktop development support
+- Node.js for editing or rebuilding the Vue frontend
+- Microsoft Edge WebView2 Runtime
+- Inno Setup 6 for installer builds
+
+## Build and Run
+
+### Restore and build the full solution
 
 ```powershell
-& "C:\Users\<User>\AppData\Local\Programs\Inno Setup 6\ISCC.exe" installer\SecApperFolderLocker.iss
+dotnet restore SecApperFolderLocker.sln
+dotnet build SecApperFolderLocker.sln -c Release
 ```
 
-The resulting installer package will be output to:
+### Build the Vue frontend
+
+```powershell
+npm install
+npm run build
 ```
-installer/output/SecApperFolderLockerSetup_v1.1.0.exe
+
+The frontend build writes to:
+
+```text
+src\SecApper.FolderLocker\wwwroot\
 ```
 
----
+### Run tests
 
-## Usage Guide
+```powershell
+dotnet test SecApperFolderLocker.sln -c Release
+```
 
-1. **Locking a Folder**:
-   - Navigate to **Folder Locker** or click **+ Add Folder** on the Dashboard.
-   - Select your target folder using the native browser.
-   - Enter and confirm your secure password (minimum 6 characters).
-   - SecApper applies native Windows NTFS permissions and begins background monitoring.
+The test project contains 50 xUnit test methods across:
 
-2. **Unlocking a Folder**:
-   - Select the folder in **Protected Folders** and click **Unlock**, or double-click the locked folder directly in **Windows Explorer**.
-   - Enter your password in the prompt.
-   - SecApper restores original permissions and opens the folder.
+- Master PIN behavior
+- Password and ACL security
+- Folder path validation
+- Folder icon and desktop integration
+- Database CRUD and migration
+- Lock/unlock and auto-lock behavior
+- Explorer integration
+- Recovery journal behavior
+- Threat scoring
+- Ransomware folder monitoring and alert cooldown
+- Update manifest and SHA-256 verification
 
-3. **Running in the Background**:
-   - Closing the main window minimizes SecApper to the Windows System Tray to keep double-click interception and ransomware monitoring active.
-   - Right-click the tray icon to **Open**, **Lock All**, activate **Panic Lock**, or **Exit**.
+### Run a completed build
 
----
+From the repository root:
 
-## Security & Privacy Commitment
+```bat
+run.bat
+```
 
-- **Local Storage Only**: All password hashes (PBKDF2/Argon2 with high-iteration salt), original SDDL permission backups, and security events are stored locally in `%LOCALAPPDATA%\SecApper\FolderLocker\locker.db`.
-- **No Cloud Telemetry**: SecApper does not track, collect, or transmit folder names, paths, metadata, or telemetry to external servers.
-- **Offline Integrity**: Core security features operate 100% offline. Network communication is only utilized when explicitly checking for software updates.
+`run.bat` looks for a published executable or a matching Debug/Release build output and starts it.
 
----
+## Publishing
+
+### Publish the desktop application
+
+```powershell
+dotnet publish src\SecApper.FolderLocker\SecApper.FolderLocker.csproj `
+  -c Release -r win-x64 --self-contained true -o publish
+```
+
+The application project is configured as a self-contained Windows executable with `RuntimeIdentifier=win-x64` and `SelfContained=true`.
+
+Publish the updater too if creating an update package:
+
+```powershell
+dotnet publish src\SecApper.Updater\SecApper.Updater.csproj `
+  -c Release -r win-x64 --self-contained true -o publish
+```
+
+### Build the installer
+
+```powershell
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\SecApperFolderLocker.iss
+```
+
+The installer script outputs:
+
+```text
+installer\output\SecApperFolderLockerSetup_v1.1.0.exe
+```
+
+The installer can create a desktop icon, Explorer context-menu entries, and Start With Windows registration. It requires an uninstall confirmation when a database exists.
+
+## Usage
+
+1. Start SecApper and complete the first-run setup.
+2. Configure a Master PIN or use a folder-specific password.
+3. Open **Folder Locker**, browse to an NTFS folder, and confirm the protection.
+4. Use **Protected Folders** or a locked folder's Explorer context menu to unlock it.
+5. Double-clicking a locked folder in Explorer opens the SecApper unlock prompt.
+6. Closing the tracked Explorer window automatically re-locks the folder.
+7. Use **Panic Lock** or the tray menu to immediately lock all protected folders.
+8. Use **Recovery** when a folder state differs from the physical ACL state.
+9. Use **Updates** to check, download, verify, and install a newer release.
+
+## Security Considerations
+
+- Folder protection is enforced by Windows NTFS ACLs; it is not a hide-only or rename-only feature.
+- Locking does not move or delete files.
+- Administrator-level tools may still be able to change filesystem permissions or recover data if the Windows account has sufficient OS-level privileges.
+- The built-in protection is intended for local access control and ransomware friction, not as a substitute for full disk encryption or enterprise endpoint security.
+- Password and PIN hashes are derived using PBKDF2-SHA256 and local random salts.
+- Update package verification uses SHA-256 integrity checking. It does not provide a separate public-key signature verification mechanism.
+- Core folder, password, recovery, and monitoring operations work offline.
+
+## Release Configuration
+
+Update these locations together when changing the application version:
+
+- `src/SecApper.FolderLocker/SecApper.FolderLocker.csproj`
+- `src/SecApper.Security/SecApper.Security.csproj`
+- `src/SecApper.Updater/SecApper.Updater.csproj`
+- `installer/SecApperFolderLocker.iss`
+- `latest.json`
+
+The updater compares semantic versions, checks a SHA-256 checksum, and downloads the package URL declared by the manifest.
+
+See [UPDATE_RELEASE_GUIDE.md](UPDATE_RELEASE_GUIDE.md) for the release workflow.
 
 ## License
 
-Copyright © 2026 SecApper. All rights reserved.  
-Protected under proprietary commercial cybersecurity software licensing.
+Copyright © 2026 SecApper. All rights reserved.
+
+This project is protected by a proprietary commercial cybersecurity software license.

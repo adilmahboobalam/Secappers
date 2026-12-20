@@ -1,3 +1,6 @@
+## Dependencies
+node_modules/
+
 ## Build & Output Folders
 bin/
 obj/
@@ -7,6 +10,9 @@ installer/output/*
 !installer/output/SecApperFolderLockerSetup_v1.1.0.exe
 !installer/output/*.exe
 TestResults/
+*.tsbuildinfo
+/vite.config.js
+/vite.config.d.ts
 
 ## Visual Studio / IDE
 .vs/

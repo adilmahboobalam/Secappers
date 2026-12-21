@@ -1,0 +1,380 @@
+[
+ {
+  "name": "IMG_20240512_183015.jpg",
+  "size": 3200000,
+  "tokens": [
+   "img",
+   "#longnum",
+   "#num",
+   "ext:jpg",
+   "size:medium"
+  ],
+  "category": "photos",
+  "probabilities": [
+   3.187920288419565e-08,
+   0.9999980130324716,
+   3.541086723193877e-07,
+   1.435421552665445e-06,
+   1.3278268572651522e-07,
+   1.4182996960079049e-08,
+   1.859241775405665e-08
+  ],
+  "suggest": true
+ },
+ {
+  "name": "CNIC front.jpg",
+  "size": 400000,
+  "tokens": [
+   "cnic",
+   "front",
+   "ext:jpg",
+   "size:small"
+  ],
+  "category": "ids",
+  "probabilities": [
+   1.2244114500432476e-10,
+   2.4980614238631264e-07,
+   0.9999993496595894,
+   3.1023658586216165e-07,
+   8.983594616707912e-08,
+   2.161884466634709e-10,
+   1.231065777038643e-10
+  ],
+  "suggest": true
+ },
+ {
+  "name": "Invoice_10233.pdf",
+  "size": 90000,
+  "tokens": [
+   "invoice",
+   "#num",
+   "ext:pdf",
+   "size:tiny"
+  ],
+  "category": "finance",
+  "probabilities": [
+   0.0014357258333040105,
+   1.944832769115982e-08,
+   4.5358881167008734e-07,
+   0.9982667533424974,
+   0.00012888439083959258,
+   0.00016796503075966213,
+   1.9836545990599122e-07
+  ],
+  "suggest": true
+ },
+ {
+  "name": "CS301 Lecture 5.pptx",
+  "size": 4000000,
+  "tokens": [
+   "cs",
+   "#num",
+   "lecture",
+   "#num",
+   "ext:pptx",
+   "size:medium"
+  ],
+  "category": "study",
+  "probabilities": [
+   1.0003109687036363e-08,
+   3.244953175659033e-08,
+   1.0658801825982955e-08,
+   2.41062491171466e-09,
+   0.9999901764587821,
+   3.6564061338986752e-06,
+   6.111613015756232e-06
+  ],
+  "suggest": true
+ },
+ {
+  "name": "Meeting Minutes 2024-03-01.docx",
+  "size": 40000,
+  "tokens": [
+   "meeting",
+   "minutes",
+   "#year",
+   "#num",
+   "#num",
+   "ext:docx",
+   "size:tiny"
+  ],
+  "category": "work",
+  "probabilities": [
+   0.00016159960821526508,
+   1.860996147736871e-08,
+   1.848773535815229e-14,
+   9.097338585922114e-08,
+   7.086997178279254e-06,
+   0.9998311779613338,
+   2.5849906932445145e-08
+  ],
+  "suggest": true
+ },
+ {
+  "name": "todo.txt",
+  "size": 300,
+  "tokens": [
+   "todo",
+   "ext:txt",
+   "size:tiny"
+  ],
+  "category": "documents",
+  "probabilities": [
+   0.9997194748152981,
+   1.1109939736874614e-07,
+   1.914248796695313e-09,
+   2.219273729365907e-06,
+   3.1329501056460695e-07,
+   0.0002761184646637897,
+   1.7611376520268335e-06
+  ],
+  "suggest": true
+ },
+ {
+  "name": "setup.exe",
+  "size": 80000000,
+  "tokens": [
+   "setup",
+   "ext:exe",
+   "size:large"
+  ],
+  "category": "other",
+  "probabilities": [
+   1.6502630618688697e-06,
+   2.2828501010698763e-06,
+   2.5045773196339706e-09,
+   2.339763803553164e-09,
+   8.789253654656102e-07,
+   1.034423955083064e-06,
+   0.9999941486931754
+  ],
+  "suggest": true
+ },
+ {
+  "name": "Ali Passport scan.pdf",
+  "size": 1000000,
+  "tokens": [
+   "ali",
+   "passport",
+   "scan",
+   "ext:pdf",
+   "size:medium"
+  ],
+  "category": "ids",
+  "probabilities": [
+   1.7142034251866783e-06,
+   6.679306391598579e-13,
+   0.9999979396439695,
+   1.1572815651868723e-09,
+   6.051788066678261e-09,
+   3.3894022913132544e-07,
+   2.6385487644340638e-12
+  ],
+  "suggest": true
+ },
+ {
+  "name": "Bank Statement March 2024.pdf",
+  "size": 200000,
+  "tokens": [
+   "bank",
+   "statement",
+   "march",
+   "#year",
+   "ext:pdf",
+   "size:small"
+  ],
+  "category": "finance",
+  "probabilities": [
+   3.577324265907153e-07,
+   8.392644497397579e-13,
+   4.6761287346885095e-12,
+   0.999999458245244,
+   1.1593451214105784e-09,
+   1.828571588266349e-07,
+   3.099763031655001e-13
+  ],
+  "suggest": true
+ },
+ {
+  "name": "FYP Proposal final.docx",
+  "size": 600000,
+  "tokens": [
+   "fyp",
+   "proposal",
+   "final",
+   "ext:docx",
+   "size:small"
+  ],
+  "category": "study",
+  "probabilities": [
+   6.613534297054469e-06,
+   2.0075468004489613e-09,
+   8.764622771241734e-09,
+   1.0535004552304641e-08,
+   0.9863516375537887,
+   0.013641722417750517,
+   5.1869895430146065e-09
+  ],
+  "suggest": true
+ },
+ {
+  "name": "WhatsApp Image 2024-01-02 at 10.11.12 PM.jpeg",
+  "size": 120000,
+  "tokens": [
+   "whats",
+   "app",
+   "image",
+   "#year",
+   "#num",
+   "#num",
+   "at",
+   "#num",
+   "#num",
+   "#num",
+   "pm",
+   "ext:jpeg",
+   "size:small"
+  ],
+  "category": "photos",
+  "probabilities": [
+   1.5290655036711753e-19,
+   0.999999999999982,
+   8.942338559929072e-23,
+   1.315848459468178e-18,
+   2.208551270552465e-19,
+   2.0553822900758034e-20,
+   1.7931633628191107e-14
+  ],
+  "suggest": true
+ },
+ {
+  "name": "backup (2).zip",
+  "size": 300000000,
+  "tokens": [
+   "backup",
+   "#num",
+   "ext:zip",
+   "size:huge"
+  ],
+  "category": "other",
+  "probabilities": [
+   3.2180453768715328e-09,
+   1.672749818945453e-06,
+   2.685573097785501e-09,
+   3.6101313236490638e-09,
+   3.3887263723433186e-09,
+   1.8674318587834883e-09,
+   0.9999983124802729
+  ],
+  "suggest": true
+ },
+ {
+  "name": "electricity bill june.pdf",
+  "size": 150000,
+  "tokens": [
+   "electricity",
+   "bill",
+   "june",
+   "ext:pdf",
+   "size:small"
+  ],
+  "category": "finance",
+  "probabilities": [
+   1.4290060017737497e-08,
+   2.1023157408363323e-12,
+   3.521260770506488e-08,
+   0.9999983549695327,
+   1.4597411112283803e-08,
+   1.5809230936593709e-06,
+   5.192521778058438e-12
+  ],
+  "suggest": true
+ },
+ {
+  "name": "Acme Contract signed.pdf",
+  "size": 500000,
+  "tokens": [
+   "acme",
+   "contract",
+   "signed",
+   "ext:pdf",
+   "size:small"
+  ],
+  "category": "work",
+  "probabilities": [
+   4.9758205228373586e-08,
+   7.32029522322025e-12,
+   1.226108328894363e-07,
+   2.3450464111339494e-07,
+   5.082840639062326e-08,
+   0.9999995422725135,
+   1.808043940786318e-11
+  ],
+  "suggest": true
+ },
+ {
+  "name": "readme",
+  "size": -1,
+  "tokens": [
+   "readme",
+   "ext:none",
+   "size:unknown"
+  ],
+  "category": "documents",
+  "probabilities": [
+   0.14285714285714285,
+   0.14285714285714285,
+   0.14285714285714285,
+   0.14285714285714285,
+   0.14285714285714285,
+   0.14285714285714285,
+   0.14285714285714285
+  ],
+  "suggest": false
+ },
+ {
+  "name": "résumé ÄÖ.docx",
+  "size": 50000,
+  "tokens": [
+   "sum",
+   "ext:docx",
+   "size:tiny"
+  ],
+  "category": "documents",
+  "probabilities": [
+   0.7351071137585953,
+   1.0334538112797754e-05,
+   1.4613440487429143e-07,
+   0.00017330819795288298,
+   0.040888801418121776,
+   0.22370455303561423,
+   0.00011574291719820307
+  ],
+  "suggest": false
+ },
+ {
+  "name": "myCamelCaseFile2023v2.pdf",
+  "size": 10000,
+  "tokens": [
+   "my",
+   "camel",
+   "case",
+   "file",
+   "#year",
+   "#num",
+   "ext:pdf",
+   "size:tiny"
+  ],
+  "category": "finance",
+  "probabilities": [
+   0.3514599395406871,
+   1.5724987595165814e-05,
+   1.0012268586957068e-07,
+   0.5757052061141102,
+   0.018634332912709835,
+   0.054167751183115335,
+   1.6945139096424762e-05
+  ],
+  "suggest": false
+ }
+]

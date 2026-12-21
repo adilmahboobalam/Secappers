@@ -19,9 +19,15 @@ info:
     **Errors.** Every error uses the `Error` schema. `code` is stable and meant for code;
     `message` is for people.
 
-    **Realtime.** `wss://<host>/v1/realtime` signals changes, alerts and commands. See
-    `docs/design/architecture.md`, section 8. It is not described here because OpenAPI does not
-    cover WebSockets.
+    **Realtime.** `wss://<host>/v1/realtime` signals changes, alerts and commands (OpenAPI does not
+    cover WebSockets, so it is described here and in `docs/design/architecture.md`, section 8).
+    Within 10 seconds of connecting, the client sends `{"type":"auth","token":"<ID token>","deviceId":"<id>"}`;
+    the server answers `{"type":"ready","latestSeq":n}`. After that the server sends
+    `{"type":"changes","latestSeq":n}` (read `GET /v1/changes`), `{"type":"command","deviceId","commandId","command"}`
+    (to the target device only) and `{"type":"device_revoked","deviceId"}`. Messages carry no file data or names.
+    Close codes: `4001` bad token, `4003` device signed out or unknown, `4008` no auth in time,
+    `4009` too many connections. The server pings every 30 seconds. A client that is not
+    connected polls `GET /v1/changes` instead; nothing is lost, only delayed.
 
     **Rate limits.** 60 requests per minute per device by default (NFR-SEC-04). Limited responses
     are `429` with a `Retry-After` header.
@@ -1297,7 +1303,7 @@ components:
 
     Account:
       type: object
-      required: [userId, email, vaultSetUp, mfaEnabled, quotaBytes, usedBytes, createdAt]
+      required: [userId, email, vaultSetUp, mfaEnabled, quotaBytes, usedBytes, latestSeq, createdAt]
       properties:
         userId: { type: string, description: Firebase UID }
         email: { type: string, format: email }
@@ -1306,6 +1312,9 @@ components:
         mfaEnabled: { type: boolean }
         quotaBytes: { type: integer, format: int64 }
         usedBytes: { type: integer, format: int64 }
+        latestSeq:
+          type: integer
+          description: Latest change number. A new device lists the vault, then follows `/v1/changes` from here.
         aiFeatures: { $ref: '#/components/schemas/AiFeatureSettings' }
         createdAt: { type: string, format: date-time }
         deleteRequestedAt: { type: [string, 'null'], format: date-time }

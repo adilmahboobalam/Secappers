@@ -14,11 +14,15 @@ public sealed record SignInResult(bool SignedIn, bool NeedsEmailVerification, bo
 
 public sealed record VaultItem(
     string ItemId, string? ParentId, string Type, string Name, bool NameUnreadable,
-    long Size, string? CurrentVersionId, DateTimeOffset UpdatedAt, DateTimeOffset? DeletedAt);
+    long Size, string? CurrentVersionId, DateTimeOffset UpdatedAt, DateTimeOffset? DeletedAt,
+    string? DedupHash = null);
+
+/// <summary>A version that finished uploading.</summary>
+public sealed record UploadedVersion(string ItemId, string VersionId, long Size, string DedupHash);
 
 public sealed record TransferProgress(string ItemId, int ChunksDone, int ChunkCount);
 
-public sealed class CloudService : IDisposable
+public sealed partial class CloudService : IDisposable
 {
     private readonly CloudSettings _settings;
     private readonly AuthClient _auth;
@@ -47,6 +51,19 @@ public sealed class CloudService : IDisposable
 
     public bool IsSignedIn => _session?.DeviceId is not null;
     public bool IsUnlocked => _masterKey is not null;
+    public string? UserId => _session?.UserId;
+    public string? DeviceId => _session?.DeviceId;
+    public string DeviceName => _deviceName;
+    public string ApiBaseUrl => _settings.ApiBaseUrl;
+
+    /// <summary>Raised when this PC is signed out, by the user or remotely (FR-DEV-02).</summary>
+    public event Action? SignedOut;
+
+    /// <summary>Raised when the vault is locked (keys forgotten).</summary>
+    public event Action? VaultLocked;
+
+    /// <summary>Raised when the vault is opened (set up, unlocked or recovered).</summary>
+    public event Action? VaultUnlocked;
 
     // ---- Status and sign-in -------------------------------------------------
 
@@ -150,6 +167,7 @@ public sealed class CloudService : IDisposable
         _session = null;
         _vaultSetUp = null;
         _store.Clear();
+        SignedOut?.Invoke();
     }
 
     // ---- Vault keys -----------------------------------------------------------
@@ -163,6 +181,7 @@ public sealed class CloudService : IDisposable
         await CallAsync(HttpMethod.Put, "/v1/account/keys", vault.Bundle, needsDevice: false, ct: ct);
         _vaultSetUp = true;
         SetKeys(vault.MasterKey);
+        await ReportPostureAsync(recoveryKeyConfirmed: false, passphraseStrength: PassphraseStrength(passphrase), ct: ct);
         return vault.RecoveryKeyText;
     }
 
@@ -176,10 +195,12 @@ public sealed class CloudService : IDisposable
         }
         catch (DecryptException)
         {
+            ReportActivity("vault_open_failed");
             throw new AuthException("Wrong vault passphrase.", "wrong_passphrase");
         }
         SetKeys(mk);
         Remember(rememberOnThisPc);
+        ReportActivity("vault_open");
     }
 
     /// <summary>Opens the vault with the recovery key and sets a new passphrase.</summary>
@@ -203,6 +224,8 @@ public sealed class CloudService : IDisposable
         await ReplacePassphraseAsync(bundle, mk, newPassphrase, ct);
         SetKeys(mk);
         Remember(false);
+        ReportActivity("recovery_used");
+        await ReportPostureAsync(passphraseStrength: PassphraseStrength(newPassphrase), ct: ct);
     }
 
     public async Task ChangePassphraseAsync(string current, string next, CancellationToken ct = default)
@@ -220,6 +243,7 @@ public sealed class CloudService : IDisposable
         }
         await ReplacePassphraseAsync(bundle, mk, next, ct);
         SetKeys(mk);
+        await ReportPostureAsync(passphraseStrength: PassphraseStrength(next), ct: ct);
     }
 
     private async Task ReplacePassphraseAsync(KeyBundle bundle, byte[] mk, string passphrase, CancellationToken ct)
@@ -236,12 +260,14 @@ public sealed class CloudService : IDisposable
     /// <summary>Forgets the keys in memory and on this PC. Cloud files stay as they are.</summary>
     public void LockVault()
     {
+        bool wasUnlocked = _masterKey is not null;
         ClearKeysInMemory();
         if (_session?.RememberedMasterKey is not null)
         {
             _session.RememberedMasterKey = null;
             _store.Save(_session);
         }
+        if (wasUnlocked) VaultLocked?.Invoke();
     }
 
     private void ClearKeysInMemory()
@@ -259,9 +285,11 @@ public sealed class CloudService : IDisposable
 
     private void SetKeys(byte[] masterKey)
     {
+        bool wasLocked = _masterKey is null;
         if (_masterKey is not null && !ReferenceEquals(_masterKey, masterKey)) ClearKeysInMemory();
         _masterKey = masterKey;
         _subkeys = Subkeys.Derive(masterKey);
+        if (wasLocked) VaultUnlocked?.Invoke();
     }
 
     private void Remember(bool remember)
@@ -352,45 +380,83 @@ public sealed class CloudService : IDisposable
     public async Task<VaultItem> UploadFileAsync(string localPath, string? parentId, IProgress<TransferProgress>? progress = null, CancellationToken ct = default)
     {
         var keys = RequireUnlocked();
-        var info = new FileInfo(localPath);
-        if (!info.Exists) throw new FileNotFoundException("The file no longer exists.", localPath);
-        if (info.Length > 2L * 1024 * 1024 * 1024) throw new AuthException("Files can be up to 2 GB.", "file_too_large");
+        var uploaded = await UploadNewFileAsync(localPath, parentId, Path.GetFileName(localPath), progress, ct);
+        var item = await CallAsync(HttpMethod.Get, $"/v1/items/{uploaded.ItemId}", ct: ct);
+        return ToItem(item!.Value, keys);
+    }
 
-        string itemId = Guid.NewGuid().ToString();
+    /// <summary>Uploads a local file as a new vault file named <paramref name="name"/>.</summary>
+    public Task<UploadedVersion> UploadNewFileAsync(string localPath, string? parentId, string name, IProgress<TransferProgress>? progress = null, CancellationToken ct = default) =>
+        UploadCoreAsync(localPath, Guid.NewGuid().ToString(), parentId, CheckName(name), baseVersionId: null, progress, ct);
+
+    /// <summary>
+    /// Uploads a local file as the next version of <paramref name="itemId"/>. Fails with
+    /// <see cref="CloudApiException"/> code <c>version_conflict</c> when the cloud's current version is
+    /// no longer <paramref name="baseVersionId"/>: someone changed the file meanwhile (FR-SYNC-05).
+    /// </summary>
+    public Task<UploadedVersion> UploadNewVersionAsync(string localPath, string itemId, string baseVersionId, IProgress<TransferProgress>? progress = null, CancellationToken ct = default) =>
+        UploadCoreAsync(localPath, itemId, parentId: null, name: null, baseVersionId, progress, ct);
+
+    /// <summary>The keyed duplicate hash of a local file (matches <see cref="VaultItem.DedupHash"/> for the same content).</summary>
+    public async Task<string> ComputeDedupHashAsync(string localPath, CancellationToken ct = default)
+    {
+        var keys = RequireUnlocked();
+        await using var stream = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, useAsync: true);
+        return await DedupHashAsync(stream, keys, ct);
+    }
+
+    private static async Task<string> DedupHashAsync(Stream stream, Subkeys keys, CancellationToken ct)
+    {
+        using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, keys.DedupKey);
+        var buffer = new byte[1 << 20];
+        int n;
+        while ((n = await stream.ReadAsync(buffer, ct)) > 0) hmac.AppendData(buffer, 0, n);
+        return Base64Url.Encode(hmac.GetHashAndReset());
+    }
+
+    private async Task<UploadedVersion> UploadCoreAsync(
+        string localPath, string itemId, string? parentId, string? name, string? baseVersionId,
+        IProgress<TransferProgress>? progress, CancellationToken ct)
+    {
+        var keys = RequireUnlocked();
         string versionId = Guid.NewGuid().ToString();
         byte[] fileKey = FileCrypto.NewFileKey();
         try
         {
-            int chunkCount = FileCrypto.ChunkCountFor(info.Length);
             await using var stream = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+            long size = stream.Length;
+            if (size > 2L * 1024 * 1024 * 1024) throw new AuthException("Files can be up to 2 GB.", "file_too_large");
+            int chunkCount = FileCrypto.ChunkCountFor(size);
 
             // The duplicate hash needs the whole file, so it is computed in a first pass.
-            string dedup;
-            using (var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, keys.DedupKey))
+            string dedup = await DedupHashAsync(stream, keys, ct);
+            stream.Position = 0;
+
+            var body = new Dictionary<string, object?>
             {
-                var buffer = new byte[1 << 20];
-                int n;
-                while ((n = await stream.ReadAsync(buffer, ct)) > 0) hmac.AppendData(buffer, 0, n);
-                dedup = Base64Url.Encode(hmac.GetHashAndReset());
-                stream.Position = 0;
+                ["itemId"] = itemId,
+                ["versionId"] = versionId,
+                ["size"] = size,
+                ["chunkCount"] = chunkCount,
+                ["wrappedFileKey"] = FileCrypto.WrapFileKey(keys.FileKeyWrapKey, versionId, fileKey),
+                ["dedupHash"] = dedup,
+            };
+            if (baseVersionId is null)
+            {
+                body["parentId"] = parentId;
+                body["encName"] = FileCrypto.EncryptName(keys.MetadataKey, itemId, name!);
+            }
+            else
+            {
+                body["baseVersionId"] = baseVersionId;
             }
 
-            var start = (await CallAsync(HttpMethod.Post, "/v1/uploads", new
-            {
-                itemId,
-                versionId,
-                parentId,
-                encName = FileCrypto.EncryptName(keys.MetadataKey, itemId, CheckName(info.Name)),
-                size = info.Length,
-                chunkCount,
-                wrappedFileKey = FileCrypto.WrapFileKey(keys.FileKeyWrapKey, versionId, fileKey),
-                dedupHash = dedup,
-            }, ct: ct))!.Value;
+            var start = (await CallAsync(HttpMethod.Post, "/v1/uploads", body, ct: ct))!.Value;
             string uploadId = start.GetProperty("uploadId").GetString()!;
 
             var links = ReadLinks(start);
             int done = 0;
-            await foreach (var (index, sealedChunk) in FileCrypto.EncryptStreamAsync(stream, info.Length, fileKey, versionId, ct: ct))
+            await foreach (var (index, sealedChunk) in FileCrypto.EncryptStreamAsync(stream, size, fileKey, versionId, ct: ct))
             {
                 if (!links.TryGetValue(index, out string? url))
                 {
@@ -403,8 +469,7 @@ public sealed class CloudService : IDisposable
             }
 
             await CallAsync(HttpMethod.Post, $"/v1/uploads/{uploadId}/complete", ct: ct);
-            var item = await CallAsync(HttpMethod.Get, $"/v1/items/{itemId}", ct: ct);
-            return ToItem(item!.Value, keys);
+            return new UploadedVersion(itemId, versionId, size, dedup);
         }
         finally
         {
@@ -415,11 +480,19 @@ public sealed class CloudService : IDisposable
     /// <summary>Downloads and decrypts the current version of a vault file to <paramref name="destinationPath"/>.</summary>
     public async Task DownloadFileAsync(string itemId, string destinationPath, IProgress<TransferProgress>? progress = null, CancellationToken ct = default)
     {
-        var keys = RequireUnlocked();
+        RequireUnlocked();
         var item = (await CallAsync(HttpMethod.Get, $"/v1/items/{itemId}", ct: ct))!.Value;
         if (!item.TryGetProperty("currentVersion", out var current)) throw new AuthException("This item is not a file.", "not_a_file");
-        string versionId = current.GetProperty("versionId").GetString()!;
+        await DownloadVersionAsync(itemId, current.GetProperty("versionId").GetString()!, destinationPath, progress, ct);
+    }
 
+    /// <summary>
+    /// Downloads and decrypts one version of a vault file. The file appears at
+    /// <paramref name="destinationPath"/> only once it is complete and checked.
+    /// </summary>
+    public async Task DownloadVersionAsync(string itemId, string versionId, string destinationPath, IProgress<TransferProgress>? progress = null, CancellationToken ct = default)
+    {
+        var keys = RequireUnlocked();
         string tmp = destinationPath + ".secapper-download";
         byte[]? fileKey = null;
         try
@@ -501,7 +574,8 @@ public sealed class CloudService : IDisposable
             version?.GetProperty("size").GetInt64() ?? 0,
             version?.GetProperty("versionId").GetString(),
             i.GetProperty("updatedAt").GetDateTimeOffset(),
-            i.GetProperty("deletedAt").ValueKind == JsonValueKind.Null ? null : i.GetProperty("deletedAt").GetDateTimeOffset());
+            i.GetProperty("deletedAt").ValueKind == JsonValueKind.Null ? null : i.GetProperty("deletedAt").GetDateTimeOffset(),
+            version is { } cv && cv.TryGetProperty("dedupHash", out var dh) ? dh.GetString() : null);
     }
 
     private void RequireSignedIn()
@@ -559,6 +633,7 @@ public sealed class CloudService : IDisposable
             _session = null;
             _vaultSetUp = null;
             _store.Clear();
+            SignedOut?.Invoke();
             throw new AuthException("This PC was signed out of Secapper. Sign in again.", "device_revoked");
         }
     }

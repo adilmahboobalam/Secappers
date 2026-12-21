@@ -216,3 +216,39 @@ export interface CloudUploadResult {
   uploaded: VaultItem[];
   failed: Array<{ name: string; error: string }>;
 }
+
+// --- Sync (Phase 4) ---
+
+export interface SyncProblem {
+  path: string;
+  message: string;
+  at: string;
+}
+
+export interface SyncFolderInfo {
+  rootId: string;
+  kind: 'vault' | 'backup';
+  localPath: string;
+  available: boolean;
+}
+
+export interface SyncStatus {
+  state: 'stopped' | 'idle' | 'syncing' | 'paused' | 'offline' | 'error' | 'locked';
+  message: string | null;
+  lastSyncedAt: string | null;
+  currentFile: string | null;
+  realtimeConnected: boolean;
+  uploaded: number;
+  downloaded: number;
+  paused: boolean;
+  problems: SyncProblem[];
+  folders: SyncFolderInfo[];
+}
+
+export interface FileVersion {
+  versionId: string;
+  size: number;
+  createdAt: string;
+  isCurrent: boolean;
+  deviceName: string;
+}

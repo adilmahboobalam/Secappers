@@ -6,7 +6,9 @@ import { z } from 'zod';
 import { requireDevice } from '../auth.js';
 import type { Database, ItemDoc, UploadDoc, VersionDoc } from '../db.js';
 import { AppError } from '../errors.js';
+import type { ActivityLog } from '../activity.js';
 import { checkParent, recordChange, versionToApi } from '../feed.js';
+import { pruneVersions } from '../retention.js';
 import {
   CHUNK_SIZE,
   MAX_FILE_SIZE,
@@ -37,7 +39,7 @@ const startUpload = z
   })
   .strict();
 
-export function uploadRoutes(db: Database, storage: BlobStorage, notify: Notifier): Router {
+export function uploadRoutes(db: Database, storage: BlobStorage, notify: Notifier, activity: ActivityLog): Router {
   const r = Router();
   r.use(requireDevice(db));
 
@@ -216,6 +218,10 @@ export function uploadRoutes(db: Database, storage: BlobStorage, notify: Notifie
     });
 
     notify(uid, { type: 'changes', latestSeq: seq });
+    await activity.fromRequest(res, 'upload', { itemId: u.itemId, bytes: u.size });
+    if (!u.isNewItem) {
+      await pruneVersions(db, storage, uid, u.itemId).catch((err) => console.error('Version pruning failed', err));
+    }
     res.json(versionToApi(version));
   });
 

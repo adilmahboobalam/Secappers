@@ -1,0 +1,20 @@
+{
+  "name": "@secapper/organiser",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Secapper file organiser (FR-AI-05): category, folder and tag suggestions from file names, on the device.",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.16",
+    "typescript": "~5.7"
+  }
+}

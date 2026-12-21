@@ -1,9 +1,11 @@
 // /v1/account — profile, key bundle and usage (FR-ACC, FR-VLT).
 import { Router } from 'express';
+import type { ActivityLog } from '../activity.js';
 import { z } from 'zod';
 import type { Config } from '../config.js';
 import type { Database, UserDoc } from '../db.js';
 import { AppError } from '../errors.js';
+import { computeUsage } from '../usage.js';
 import { aiFeatures, envelope60, kdfParams, keyBundle, p256PublicKey, sealedKey, uuid } from '../schemas.js';
 
 const DEFAULT_AI = { anomalyDetection: true, recommendations: true, storageReport: true, organiser: true };
@@ -19,13 +21,16 @@ function accountToApi(u: UserDoc) {
     mfaEnabled: u.mfaEnabled,
     quotaBytes: u.quotaBytes,
     usedBytes: u.usedBytes,
+    /** Latest change number: a new device lists the vault, then follows the feed from here. */
+    latestSeq: u.changeSeq,
     aiFeatures: u.aiFeatures,
+    posture: u.posture ?? {},
     createdAt: u.createdAt.toISOString(),
     deleteRequestedAt: u.deleteRequestedAt?.toISOString() ?? null,
   };
 }
 
-export function accountRoutes(db: Database, config: Config): Router {
+export function accountRoutes(db: Database, config: Config, activity: ActivityLog): Router {
   const r = Router();
 
   const loadUser = async (uid: string) => {
@@ -67,12 +72,22 @@ export function accountRoutes(db: Database, config: Config): Router {
 
   r.patch('/', async (req, res) => {
     const body = z
-      .object({ displayName: z.string().trim().min(1).max(80).optional(), aiFeatures: aiFeatures.optional() })
+      .object({
+        displayName: z.string().trim().min(1).max(80).optional(),
+        aiFeatures: aiFeatures.optional(),
+        // Reported by the apps for the security score (FR-AI-04).
+        posture: z
+          .object({ recoveryKeyConfirmed: z.boolean(), passphraseStrength: z.enum(['weak', 'fair', 'strong']) })
+          .partial()
+          .strict()
+          .optional(),
+      })
       .strict()
       .parse(req.body);
     const set: Record<string, unknown> = { updatedAt: new Date() };
     if (body.displayName) set.displayName = body.displayName;
     for (const [k, v] of Object.entries(body.aiFeatures ?? {})) set[`aiFeatures.${k}`] = v;
+    for (const [k, v] of Object.entries(body.posture ?? {})) set[`posture.${k}`] = v;
     const user = await db.col.users.findOneAndUpdate({ _id: res.locals.user.uid }, { $set: set }, { returnDocument: 'after' });
     if (!user) throw new AppError(404, 'not_found', 'Account not found. Create it first.');
     res.json(accountToApi(user));
@@ -125,6 +140,7 @@ export function accountRoutes(db: Database, config: Config): Router {
       if (!user.keyBundle) throw new AppError(404, 'vault_not_set_up', 'The vault has not been set up yet.');
       throw new AppError(409, 'conflict', 'The passphrase was changed on another device. Open the vault again.');
     }
+    await activity.fromRequest(res, 'passphrase_changed');
     res.status(204).end();
   });
 
@@ -177,25 +193,7 @@ export function accountRoutes(db: Database, config: Config): Router {
   // ---- Usage ---------------------------------------------------------------
 
   r.get('/usage', async (_req, res) => {
-    const uid = res.locals.user.uid;
-    const user = await loadUser(uid);
-    // usedBytes counts every stored version (current, old and trashed).
-    const totals = await db.col.items
-      .aggregate<{ _id: boolean; total: number; count: number }>([
-        { $match: { userId: uid, type: 'file' } },
-        { $group: { _id: { $ne: ['$deletedAt', null] }, total: { $sum: '$size' }, count: { $sum: 1 } } },
-      ])
-      .toArray();
-    const live = totals.find((t) => t._id === false);
-    const trashed = totals.find((t) => t._id === true);
-    const currentBytes = (live?.total ?? 0) + (trashed?.total ?? 0);
-    res.json({
-      quotaBytes: user.quotaBytes,
-      usedBytes: user.usedBytes,
-      fileCount: live?.count ?? 0,
-      versionBytes: Math.max(0, user.usedBytes - currentBytes),
-      trashBytes: trashed?.total ?? 0,
-    });
+    res.json(await computeUsage(db, await loadUser(res.locals.user.uid)));
   });
 
   return r;

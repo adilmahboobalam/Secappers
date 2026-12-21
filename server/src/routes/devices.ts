@@ -2,6 +2,8 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
+import type { ActivityLog } from '../activity.js';
+import { raiseAlert } from '../anomaly.js';
 import { requireDevice } from '../auth.js';
 import type { CommandDoc, Database, DeviceDoc } from '../db.js';
 import { AppError } from '../errors.js';
@@ -20,6 +22,7 @@ function deviceToApi(d: DeviceDoc, currentId?: string) {
     lastSyncSeq: d.lastSyncSeq,
     syncPaused: d.syncPaused,
     lastSeenAt: d.lastSeenAt.toISOString(),
+    ...(d.ransomwareProtection !== undefined ? { ransomwareProtection: d.ransomwareProtection } : {}),
     ...(d.lastCountry ? { lastCountry: d.lastCountry } : {}),
     createdAt: d.createdAt.toISOString(),
   };
@@ -35,7 +38,7 @@ function commandToApi(c: CommandDoc) {
   };
 }
 
-export function deviceRoutes(db: Database, notify: Notifier): Router {
+export function deviceRoutes(db: Database, notify: Notifier, activity: ActivityLog): Router {
   const r = Router();
   const device = requireDevice(db);
   const name = z.string().trim().min(1).max(80);
@@ -76,8 +79,24 @@ export function deviceRoutes(db: Database, notify: Notifier): Router {
       revokedAt: null,
       createdAt: now,
     };
+    const others = await db.col.devices.countDocuments({ userId: uid, revokedAt: null });
     await db.col.devices.insertOne(doc);
     notify(uid, { type: 'device_added', deviceId: doc._id, name: doc.name, platform: doc.platform }); // FR-DEV-03
+    res.locals.device = doc;
+    await activity.fromRequest(res, 'sign_in');
+    if (others > 0) {
+      // A new sign-in while other devices are signed in: the user can say "this wasn't me" (FR-DEV-03).
+      const country = res.locals.country as string | undefined;
+      await raiseAlert(db, notify, {
+        userId: uid,
+        kind: 'new_device',
+        severity: 'low',
+        reasons: [`New sign-in on ${doc.platform === 'android' ? 'an Android phone' : 'a Windows PC'} named "${doc.name}"${country ? ` (${country})` : ''}`],
+        deviceId: doc._id,
+        startedAt: now,
+        actionsTaken: [],
+      });
+    }
     res.status(201).json(deviceToApi(doc, doc._id));
   });
 
@@ -90,6 +109,8 @@ export function deviceRoutes(db: Database, notify: Notifier): Router {
         pushToken: z.string().max(4096).optional(),
         appVersion: z.string().min(1).max(40).optional(),
         syncPaused: z.boolean().optional(),
+        ransomwareProtection: z.boolean().optional(),
+        sensitiveUnlocked: z.number().int().min(0).max(1_000_000).optional(),
       })
       .strict()
       .parse(req.body);
@@ -154,6 +175,7 @@ export function deviceRoutes(db: Database, notify: Notifier): Router {
       _id: crypto.randomUUID(), userId: uid, deviceId: d._id, type: 'sign_out', createdAt: now, deliveredAt: null, result: null,
     });
     notify(uid, { type: 'device_revoked', deviceId: d._id });
+    await activity.record({ userId: uid, deviceId: req.get('x-device-id') ?? null, type: 'device_revoked' });
     res.status(204).end();
   });
 

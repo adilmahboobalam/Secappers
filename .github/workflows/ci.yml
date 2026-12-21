@@ -28,6 +28,11 @@ jobs:
           npm run typecheck
           npm test
 
+      - name: Cloud client type-checks and the Android app's web part builds
+        run: |
+          (cd packages/cloud && npm ci && npm run typecheck)
+          (cd mobile && npm ci && npm run build)
+
   server:
     runs-on: ubuntu-latest
     defaults:
@@ -50,6 +55,14 @@ jobs:
 
       - name: Run API tests
         run: npm test
+
+      # The TypeScript cloud client (used by the Android app) against a real local API.
+      - name: Cloud client against a local API
+        run: |
+          (cd ../packages/crypto && npm ci) && (cd ../packages/cloud && npm ci)
+          PORT=8093 npm run dev:local > dev-local.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://localhost:8093/v1/health > /dev/null && break; sleep 2; done
+          cd ../packages/cloud && SECAPPER_TEST_API_URL=http://localhost:8093 npm test || { tail -40 ../../server/dev-local.log; exit 1; }
 
   build-and-test:
     runs-on: windows-latest

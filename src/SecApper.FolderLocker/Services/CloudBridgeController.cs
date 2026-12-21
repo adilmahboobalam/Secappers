@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
 using SecApper.Cloud;
+using SecApper.Sync;
 
 namespace SecApper.FolderLocker.Services;
 
@@ -9,7 +11,7 @@ namespace SecApper.FolderLocker.Services;
 /// Bridge actions for the cloud vault ("cloud.*"). Every value the screens send or receive here is
 /// plaintext only inside this PC; CloudService encrypts before anything reaches the server.
 /// </summary>
-public sealed class CloudBridgeController(Window window, CloudService cloud, Action<string, object> sendEvent)
+public sealed class CloudBridgeController(Window window, CloudService cloud, SyncHost sync, Action<string, object> sendEvent)
 {
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
@@ -98,6 +100,47 @@ public sealed class CloudBridgeController(Window window, CloudService cloud, Act
                 case "cloud.download":
                     return await DownloadAsync(Str("itemId"), Str("name"));
 
+                // ---- Sync, backups and versions (Phase 4) ----
+
+                case "cloud.syncStatus":
+                    return sync.Engine?.Status ?? new SyncStatus("stopped",
+                        cloud.IsUnlocked ? "Sync is starting." : "Unlock the vault to sync.", null, null, false, 0, 0, false, [], []);
+
+                case "cloud.syncNow":
+                    RequireEngine().RequestSync();
+                    return true;
+
+                case "cloud.syncPause":
+                    RequireEngine().Pause("Paused by you.");
+                    return true;
+
+                case "cloud.syncResume":
+                    RequireEngine().Resume();
+                    return true;
+
+                case "cloud.openVaultFolder":
+                {
+                    string folder = RequireEngine().VaultFolder;
+                    if (!Directory.Exists(folder)) throw new InvalidOperationException($"The Vault folder was not found at {folder}.");
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+                    return true;
+                }
+
+                case "cloud.addBackup":
+                    return await AddBackupAsync(OptStr("path"));
+
+                case "cloud.removeBackup":
+                    await RequireEngine().RemoveBackupFolderAsync(Str("rootId"));
+                    return true;
+
+                case "cloud.versions":
+                    return await VersionsAsync(Str("itemId"));
+
+                case "cloud.restoreVersion":
+                    await cloud.RestoreVersionAsync(Str("itemId"), Str("versionId"));
+                    sync.Engine?.RequestSync();
+                    return true;
+
                 default:
                     throw new InvalidOperationException($"Unrecognized bridge action: {action}");
             }
@@ -110,6 +153,52 @@ public sealed class CloudBridgeController(Window window, CloudService cloud, Act
         {
             throw new InvalidOperationException(ex.Message, ex);
         }
+    }
+
+    private SyncEngine RequireEngine() =>
+        sync.Engine ?? throw new InvalidOperationException("Sync is not running. Unlock the vault first.");
+
+    /// <summary>Backs up a folder (FR-SYNC-08): the one given, or one the user picks.</summary>
+    private async Task<object> AddBackupAsync(string? path)
+    {
+        var engine = RequireEngine();
+        if (path is null)
+        {
+            await window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = new Microsoft.Win32.OpenFolderDialog
+                {
+                    Title = "Choose a folder to back up, encrypted, to your Secapper vault",
+                };
+                if (dialog.ShowDialog(window) == true) path = dialog.FolderName;
+            });
+            if (path is null) return new { cancelled = true };
+        }
+        var folder = await engine.AddBackupFolderAsync(path);
+        return new { cancelled = false, folder };
+    }
+
+    /// <summary>A file's versions, newest first, with the name of the device that made each one.</summary>
+    private async Task<object> VersionsAsync(string itemId)
+    {
+        var versions = await cloud.ListVersionsAsync(itemId);
+        Dictionary<string, string> names = [];
+        try
+        {
+            names = (await cloud.ListDevicesAsync()).ToDictionary(d => d.DeviceId, d => d.Name);
+        }
+        catch (CloudApiException)
+        {
+            // Names are only a help.
+        }
+        return versions.Select(v => new
+        {
+            v.VersionId,
+            v.Size,
+            v.CreatedAt,
+            v.IsCurrent,
+            deviceName = names.TryGetValue(v.CreatedByDeviceId, out var n) ? n : "A signed-out device",
+        }).ToList();
     }
 
     /// <summary>Lets the user pick files, then encrypts and uploads them one by one.</summary>

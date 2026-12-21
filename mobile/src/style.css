@@ -1,0 +1,25 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer components {
+  .card { @apply rounded-2xl bg-white dark:bg-brand-darkCard border border-brand-border dark:border-brand-darkBorder; }
+  .field { @apply w-full rounded-xl border border-brand-border dark:border-brand-darkBorder bg-white dark:bg-brand-darkBg px-3.5 py-3 text-[15px] text-brand-text dark:text-brand-darkText placeholder:text-brand-secondary focus:outline-none focus:ring-2 focus:ring-brand-navy/40; }
+  .label { @apply block text-[13px] font-medium text-brand-text dark:text-brand-darkText mb-1.5; }
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-[15px] font-semibold transition active:scale-[0.98] disabled:opacity-50 disabled:active:scale-100; }
+  .btn-primary { @apply btn bg-brand-navy text-white dark:bg-[#2E5AA0]; }
+  .btn-secondary { @apply btn bg-white text-brand-text border border-brand-border dark:bg-brand-darkCard dark:text-brand-darkText dark:border-brand-darkBorder; }
+  .btn-danger { @apply btn bg-brand-danger text-white; }
+  .btn-link { @apply text-[14px] font-medium text-brand-navy dark:text-[#93C5FD]; }
+  .muted { @apply text-brand-secondary dark:text-brand-darkMuted; }
+  .heading { @apply text-brand-text dark:text-brand-darkText; }
+}
+
+html, body, #app { height: 100%; }
+body {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+  font-family: Inter, Roboto, 'Segoe UI', sans-serif;
+}
+.safe-top { padding-top: env(safe-area-inset-top); }
+.safe-bottom { padding-bottom: env(safe-area-inset-bottom); }

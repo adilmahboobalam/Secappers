@@ -35,6 +35,16 @@ const schema = z
     RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(60),
     CORS_ORIGINS: z.string().default(''),
     TRUST_PROXY: bool,
+
+    /** AI service (ai/, Python). Without it, unusual activity is scored by the built-in rules. */
+    AI_SERVICE_URL: z.string().url().optional(),
+    AI_SERVICE_TOKEN: z.string().min(16).optional(),
+    /** Request header with the caller's country code, set by a trusted proxy (for example cf-ipcountry). */
+    COUNTRY_HEADER: z.string().optional(),
+    /** Newest app version; older devices get an "update the app" recommendation. */
+    LATEST_APP_VERSION: z.string().optional(),
+    /** Delay before activity is scored, so a burst is scored once (ms). */
+    ANOMALY_DEBOUNCE_MS: z.coerce.number().int().min(0).default(5000),
   })
   .superRefine((c, ctx) => {
     const need = (ok: boolean, path: string, message: string) => {
@@ -50,6 +60,7 @@ const schema = z
       need(!!c.AZURE_STORAGE_ACCOUNT, 'AZURE_STORAGE_ACCOUNT', 'required when STORAGE_MODE=azure');
       need(!!c.AZURE_STORAGE_KEY, 'AZURE_STORAGE_KEY', 'required when STORAGE_MODE=azure');
     }
+    if (c.NODE_ENV === 'production' && c.AI_SERVICE_URL) need(!!c.AI_SERVICE_TOKEN, 'AI_SERVICE_TOKEN', 'required with AI_SERVICE_URL in production');
     if (c.STORAGE_MODE === 'local') need(!!c.LOCAL_STORAGE_SECRET, 'LOCAL_STORAGE_SECRET', 'required when STORAGE_MODE=local (32+ characters)');
   });
 

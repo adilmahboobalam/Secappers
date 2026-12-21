@@ -2,19 +2,20 @@
 // Names and file keys are ciphertext made on the device; the server only stores them.
 import { Router } from 'express';
 import { z } from 'zod';
+import type { ActivityLog } from '../activity.js';
 import { requireDevice } from '../auth.js';
 import type { Database, ItemDoc, VersionDoc } from '../db.js';
 import { AppError } from '../errors.js';
 import {
   TRASH_RETENTION_MS,
   checkParent,
-  collectSubtree,
   getOwnItem,
   itemToApi,
   itemsToApi,
   recordChange,
   versionToApi,
 } from '../feed.js';
+import { pruneVersions, purgeItem } from '../retention.js';
 import { CHUNK_SIZE, encryptedName, envelope60, uuid } from '../schemas.js';
 import { chunkPath, type BlobStorage } from '../storage.js';
 import type { Notifier } from './devices.js';
@@ -26,7 +27,7 @@ const listQuery = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });
 
-export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier): Router {
+export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier, activity: ActivityLog): Router {
   const r = Router();
   // Every vault route needs an active device: a device signed out remotely loses access at once (FR-DEV-02).
   r.use(requireDevice(db));
@@ -120,6 +121,7 @@ export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier)
       return (await db.col.items.findOneAndUpdate({ _id: itemId }, { $set: set }, { session, returnDocument: 'after' }))!;
     });
     changed(uid, item.seq);
+    await activity.fromRequest(res, body.parentId !== undefined ? 'move' : 'rename', { itemId });
     res.json((await itemsToApi(db, [item]))[0]);
   });
 
@@ -144,29 +146,16 @@ export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier)
         return s;
       });
       changed(uid, seq);
+      await activity.fromRequest(res, 'trash', { itemId });
       return void res.status(204).end();
     }
 
     // Delete forever (FR-FIL-05): only from the trash.
-    const { seq, blobVersionIds } = await db.transaction(async (session) => {
-      const item = await getOwnItem(db, uid, itemId, session);
-      if (!item.deletedAt) throw new AppError(409, 'conflict', 'Move the item to the trash first.');
-      const subtree = await collectSubtree(db, uid, itemId, session);
-      const ids = subtree.map((i) => i._id);
-      const versions = await db.col.versions.find({ itemId: { $in: ids } }, { session }).toArray();
-      // Only versions that own their stored chunks free storage (restored versions share chunks).
-      const owned = versions.filter((v) => v.blobVersionId === v._id && v.state === 'complete');
-      const freed = owned.reduce((n, v) => n + v.size, 0);
-      let s = 0;
-      for (const id of ids) s = await recordChange(db, session, uid, id, 'purge', deviceId);
-      await db.col.items.deleteMany({ _id: { $in: ids } }, { session });
-      await db.col.versions.deleteMany({ itemId: { $in: ids } }, { session });
-      await db.col.users.updateOne({ _id: uid }, { $inc: { usedBytes: -freed } }, { session });
-      return { seq: s, blobVersionIds: owned.map((v) => v._id) };
-    });
-    // Chunks are removed after the records; a failure here only leaves unreachable ciphertext.
-    await Promise.all(blobVersionIds.map((v) => storage.deletePrefix(`${uid}/${v}/`).catch(() => {})));
-    changed(uid, seq);
+    const item = await getOwnItem(db, uid, itemId);
+    if (!item.deletedAt) throw new AppError(409, 'conflict', 'Move the item to the trash first.');
+    const seq = await purgeItem(db, storage, uid, itemId, deviceId);
+    if (seq !== null) changed(uid, seq);
+    await activity.fromRequest(res, 'purge', { itemId });
     res.status(204).end();
   });
 
@@ -189,6 +178,7 @@ export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier)
       ))!;
     });
     changed(uid, item.seq);
+    await activity.fromRequest(res, 'restore', { itemId });
     res.json((await itemsToApi(db, [item]))[0]);
   });
 
@@ -241,6 +231,8 @@ export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier)
       return { version: v, seq: s };
     });
     changed(uid, seq);
+    await activity.fromRequest(res, 'version_restore', { itemId: version.itemId });
+    await pruneVersions(db, storage, uid, version.itemId).catch((err) => console.error('Version pruning failed', err));
     res.json(versionToApi(version));
   });
 
@@ -258,6 +250,11 @@ export function itemRoutes(db: Database, storage: BlobStorage, notify: Notifier)
     const end = Math.min(v.chunkCount, q.from + q.count);
     const chunks = [];
     for (let i = q.from; i < end; i++) chunks.push(storage.readLink(chunkPath(uid, v.blobVersionId, i), i));
+    if (q.from === 0) {
+      // One download per file, not per page of chunk links.
+      await db.col.items.updateOne({ _id: item._id }, { $set: { lastAccessedAt: new Date() } });
+      await activity.fromRequest(res, 'download', { itemId: item._id, bytes: v.size });
+    }
     res.json({
       versionId: v._id,
       // Version ID used in the chunk AAD: differs from versionId after a version restore.

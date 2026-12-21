@@ -18,6 +18,29 @@ public sealed class ApiClient(HttpClient http, CloudSettings settings)
 {
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    /// <summary>A GET whose answer is text (the activity CSV export).</summary>
+    public async Task<string> GetTextAsync(string path, string idToken, string? deviceId, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, settings.ApiBaseUrl + path);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", idToken);
+        if (deviceId is not null) req.Headers.Add("X-Device-Id", deviceId);
+        HttpResponseMessage res;
+        try
+        {
+            res = await http.SendAsync(req, ct);
+        }
+        catch (HttpRequestException)
+        {
+            throw new CloudApiException(0, "offline", $"Cannot reach the Secapper server at {settings.ApiBaseUrl}.");
+        }
+        using (res)
+        {
+            string text = await res.Content.ReadAsStringAsync(ct);
+            if (res.IsSuccessStatusCode) return text;
+            throw new CloudApiException(res.StatusCode, "error", $"The server answered {(int)res.StatusCode}.");
+        }
+    }
+
     public async Task<JsonElement?> SendAsync(HttpMethod method, string path, string idToken, string? deviceId, object? body = null, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(method, settings.ApiBaseUrl + path);

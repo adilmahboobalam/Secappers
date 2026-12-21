@@ -1,0 +1,9 @@
+[project]
+name = "secapper-ai"
+version = "1.0.0"
+description = "Secapper AI module: unusual-activity scoring service, ransomware classifier and file organiser training"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

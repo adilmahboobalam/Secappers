@@ -19,6 +19,7 @@ export type ErrorCode =
   | 'validation_failed'
   | 'vault_not_set_up'
   | 'feed_expired'
+  | 'feature_disabled'
   | 'rate_limited'
   | 'internal';
 

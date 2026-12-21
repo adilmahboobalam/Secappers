@@ -14,6 +14,9 @@ import type {
   CloudSignInResult,
   VaultItem,
   CloudUploadResult,
+  SyncStatus,
+  SyncFolderInfo,
+  FileVersion,
 } from '../types';
 
 type MessageHandler = (payload: any) => void;
@@ -109,6 +112,20 @@ class NativeBridgeService implements SecapperBridge {
     upload: (parentId: string | null) => this.sendNative<CloudUploadResult>('cloud.upload', { parentId }, 0),
     download: (itemId: string, name: string) =>
       this.sendNative<{ cancelled: boolean; path?: string }>('cloud.download', { itemId, name }, 0),
+
+    // Sync, backups and versions (Phase 4)
+    syncStatus: () => this.sendNative<SyncStatus>('cloud.syncStatus'),
+    syncNow: () => this.sendNative<boolean>('cloud.syncNow'),
+    syncPause: () => this.sendNative<boolean>('cloud.syncPause'),
+    syncResume: () => this.sendNative<boolean>('cloud.syncResume'),
+    openVaultFolder: () => this.sendNative<boolean>('cloud.openVaultFolder'),
+    /** Without a path the PC asks the user to pick a folder, so there is no time limit. */
+    addBackup: (path?: string) =>
+      this.sendNative<{ cancelled: boolean; folder?: SyncFolderInfo }>('cloud.addBackup', path ? { path } : {}, 0),
+    removeBackup: (rootId: string) => this.sendNative<boolean>('cloud.removeBackup', { rootId }),
+    versions: (itemId: string) => this.sendNative<FileVersion[]>('cloud.versions', { itemId }),
+    restoreVersion: (itemId: string, versionId: string) =>
+      this.sendNative<boolean>('cloud.restoreVersion', { itemId, versionId }),
   };
 
   // --- Folders API ---
@@ -696,6 +713,12 @@ class NativeBridgeService implements SecapperBridge {
         }
         return { success: true } as unknown as T;
       }
+
+      case 'cloud.syncStatus':
+        return {
+          state: 'stopped', message: 'Sync runs in the desktop app.', lastSyncedAt: null, currentFile: null,
+          realtimeConnected: false, uploaded: 0, downloaded: 0, paused: false, problems: [], folders: [],
+        } as unknown as T;
 
       case 'cloud.status':
         return { signedIn: false, email: null, vaultSetUp: false, vaultUnlocked: false, apiUrl: 'preview', usesFirebase: false } as unknown as T;

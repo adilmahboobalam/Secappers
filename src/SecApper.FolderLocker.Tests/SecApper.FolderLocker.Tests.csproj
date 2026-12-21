@@ -24,4 +24,10 @@
     <ProjectReference Include="..\SecApper.FolderLocker\SecApper.FolderLocker.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\..\ai\models\ransomware-vectors.json" Link="ransomware-vectors.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
 </Project>

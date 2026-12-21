@@ -7,7 +7,7 @@ import Button from '../components/common/Button.vue';
 import EmptyState from '../components/common/EmptyState.vue';
 import { nativeBridge } from '../services/nativeBridge';
 import { useToast } from '../composables/useToast';
-import type { CloudStatus, CloudTransferEvent, VaultItem } from '../types';
+import type { CloudStatus, CloudTransferEvent, FileVersion, FolderRecord, SyncFolderInfo, SyncStatus, VaultItem } from '../types';
 import {
   Cloud,
   Folder,
@@ -24,6 +24,15 @@ import {
   Pencil,
   ShieldCheck,
   Copy,
+  RefreshCw,
+  Pause,
+  Play,
+  FolderOpen,
+  History,
+  HardDriveUpload,
+  X,
+  Wifi,
+  WifiOff,
 } from 'lucide-vue-next';
 
 const toast = useToast();
@@ -53,6 +62,37 @@ const path = ref<Array<{ id: string | null; name: string }>>([{ id: null, name: 
 const showTrash = ref(false);
 const transfer = ref<CloudTransferEvent | null>(null);
 
+// Sync (Phase 4)
+const sync = ref<SyncStatus | null>(null);
+const protectedFolders = ref<FolderRecord[]>([]);
+const showBackupMenu = ref(false);
+const versionsFor = ref<VaultItem | null>(null);
+const versions = ref<FileVersion[]>([]);
+const versionsLoading = ref(false);
+
+const syncLabels: Record<SyncStatus['state'], string> = {
+  idle: 'Up to date',
+  syncing: 'Syncing…',
+  paused: 'Sync paused',
+  offline: 'Offline',
+  error: 'Sync problem',
+  locked: 'Vault locked',
+  stopped: 'Sync not running',
+};
+const syncDots: Record<SyncStatus['state'], string> = {
+  idle: 'bg-[#12B76A]',
+  syncing: 'bg-[#2E90FA] animate-pulse',
+  paused: 'bg-[#F79009]',
+  offline: 'bg-[#98A2B3]',
+  error: 'bg-[#F04438]',
+  locked: 'bg-[#98A2B3]',
+  stopped: 'bg-[#98A2B3]',
+};
+const syncState = computed<SyncStatus['state']>(() => sync.value?.state ?? 'stopped');
+const syncRunning = computed(() => !!sync.value && sync.value.state !== 'stopped' && sync.value.state !== 'locked');
+const vaultFolder = computed(() => sync.value?.folders.find((f) => f.kind === 'vault'));
+const backups = computed(() => sync.value?.folders.filter((f) => f.kind === 'backup') ?? []);
+
 const currentFolderId = computed(() => path.value[path.value.length - 1]!.id);
 const screen = computed(() => {
   const s = status.value;
@@ -77,7 +117,10 @@ async function run<T>(fn: () => Promise<T>, failTitle: string): Promise<T | unde
 async function refreshStatus() {
   try {
     status.value = await nativeBridge.cloud.status();
-    if (screen.value === 'files') await loadItems();
+    if (screen.value === 'files') {
+      await loadItems();
+      await loadSync();
+    }
   } catch (err: any) {
     toast.error('Cloud vault unavailable', err?.message ?? String(err));
   } finally {
@@ -225,6 +268,87 @@ async function deleteForever(item: VaultItem) {
   if (await run(() => nativeBridge.cloud.deleteForever(item.itemId), 'Delete failed')) await loadItems();
 }
 
+// ---- Sync, backups and versions ----
+
+async function loadSync() {
+  try {
+    sync.value = await nativeBridge.cloud.syncStatus();
+  } catch {
+    sync.value = null;
+  }
+}
+
+let reloadTimer: number | undefined;
+function onSyncStatus(next: SyncStatus) {
+  const wasSyncing = sync.value?.state === 'syncing';
+  sync.value = next;
+  // Files changed by sync: show them.
+  if (wasSyncing && next.state !== 'syncing' && screen.value === 'files') {
+    window.clearTimeout(reloadTimer);
+    reloadTimer = window.setTimeout(() => void loadItems(), 300);
+  }
+}
+
+async function syncNow() {
+  await run(() => nativeBridge.cloud.syncNow(), 'Could not start sync');
+}
+
+async function togglePause() {
+  const paused = sync.value?.paused;
+  await run(() => (paused ? nativeBridge.cloud.syncResume() : nativeBridge.cloud.syncPause()), paused ? 'Could not resume' : 'Could not pause');
+  await loadSync();
+}
+
+async function openVaultFolder() {
+  await run(() => nativeBridge.cloud.openVaultFolder(), 'Could not open the folder');
+}
+
+async function toggleBackupMenu() {
+  showBackupMenu.value = !showBackupMenu.value;
+  if (!showBackupMenu.value) return;
+  try {
+    protectedFolders.value = await nativeBridge.folders.list();
+  } catch {
+    protectedFolders.value = [];
+  }
+}
+
+async function addBackup(path?: string) {
+  showBackupMenu.value = false;
+  const res = await run(() => nativeBridge.cloud.addBackup(path), 'Could not back up the folder');
+  if (!res || res.cancelled) return;
+  toast.success('Backup turned on', `${res.folder!.localPath} is backed up, encrypted, to "PC Backups" in your vault.`);
+  await loadSync();
+}
+
+async function removeBackup(folder: SyncFolderInfo) {
+  if (!window.confirm(`Stop backing up ${folder.localPath}? Its copy in the cloud stays.`)) return;
+  if (await run(() => nativeBridge.cloud.removeBackup(folder.rootId), 'Could not stop the backup')) await loadSync();
+}
+
+async function showVersions(item: VaultItem) {
+  versionsFor.value = item;
+  versions.value = [];
+  versionsLoading.value = true;
+  try {
+    versions.value = await nativeBridge.cloud.versions(item.itemId);
+  } catch (err: any) {
+    toast.error('Could not load versions', err?.message ?? String(err));
+    versionsFor.value = null;
+  } finally {
+    versionsLoading.value = false;
+  }
+}
+
+async function restoreVersion(v: FileVersion) {
+  const item = versionsFor.value;
+  if (!item) return;
+  if (!(await run(() => nativeBridge.cloud.restoreVersion(item.itemId, v.versionId), 'Restore failed'))) return;
+  toast.success('Version restored', `${item.name} is back to the version from ${new Date(v.createdAt).toLocaleString()}. Your other devices get it on their next sync.`);
+  await showVersions(item);
+  await loadItems();
+}
+
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   const units = ['KB', 'MB', 'GB'];
@@ -242,14 +366,28 @@ const transferPercent = computed(() => {
   return t?.chunkCount ? Math.round(((t.chunksDone ?? 0) / t.chunkCount) * 100) : 0;
 });
 
-let offTransfer: (() => void) | undefined;
+const offs: Array<() => void> = [];
 onMounted(() => {
-  offTransfer = nativeBridge.on('cloudTransfer', (e: CloudTransferEvent) => {
-    transfer.value = e.done ? null : e;
-  });
+  offs.push(
+    nativeBridge.on('cloudTransfer', (e: CloudTransferEvent) => {
+      transfer.value = e.done ? null : e;
+    }),
+    nativeBridge.on('syncStatus', onSyncStatus),
+    nativeBridge.on('cloudSignedOut', () => {
+      toast.warning('Signed out', 'This PC was signed out of Secapper from another of your devices.');
+      void refreshStatus();
+    }),
+    nativeBridge.on('cloudCommand', (e: { type: string; done: boolean }) => {
+      if (e.type === 'panic_lock') toast.warning('Panic Lock', 'Another of your devices locked this PC.');
+      void refreshStatus();
+    }),
+  );
   refreshStatus();
 });
-onUnmounted(() => offTransfer?.());
+onUnmounted(() => {
+  offs.forEach((off) => off());
+  window.clearTimeout(reloadTimer);
+});
 
 const input =
   'w-full rounded-md border border-[#D0D5DD] dark:border-[#1E293B] bg-white dark:bg-[#0B1626] px-3 py-2 text-sm text-[#101828] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#122D55]/30';
@@ -408,6 +546,97 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
 
     <!-- Files -->
     <template v-else>
+      <!-- Sync status, Vault folder and backups -->
+      <div class="sec-card p-4 bg-white dark:bg-[#0F1E30]">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="w-2.5 h-2.5 rounded-full shrink-0" :class="syncDots[syncState]" />
+            <div class="min-w-0">
+              <div class="text-sm font-semibold text-[#101828] dark:text-[#F8FAFC] truncate">
+                {{ syncLabels[syncState] }}
+                <span v-if="syncState === 'syncing' && sync?.currentFile" class="font-normal text-[#667085]"> · {{ sync.currentFile }}</span>
+              </div>
+              <div class="text-xs text-[#667085] dark:text-[#94A3B8]">
+                <template v-if="sync?.message">{{ sync.message }}</template>
+                <template v-else-if="vaultFolder">
+                  Files in <span class="font-medium">{{ vaultFolder.localPath }}</span> sync with all your devices.
+                  <template v-if="sync?.lastSyncedAt">Last checked {{ new Date(sync.lastSyncedAt).toLocaleTimeString() }}.</template>
+                </template>
+              </div>
+            </div>
+          </div>
+          <div class="flex items-center gap-2">
+            <span :title="sync?.realtimeConnected ? 'Live updates on' : 'Live updates off: checking once a minute'">
+              <Wifi v-if="sync?.realtimeConnected" class="w-4 h-4 text-[#12B76A]" />
+              <WifiOff v-else class="w-4 h-4 text-[#98A2B3]" />
+            </span>
+            <Button variant="secondary" size="sm" :disabled="busy || !syncRunning" @click="openVaultFolder">
+              <template #icon><FolderOpen class="w-4 h-4" /></template>
+              Open folder
+            </Button>
+            <Button variant="secondary" size="sm" :disabled="busy || !syncRunning || sync?.paused" @click="syncNow">
+              <template #icon><RefreshCw class="w-4 h-4" /></template>
+              Sync now
+            </Button>
+            <Button variant="ghost" size="sm" :disabled="busy || !syncRunning" @click="togglePause">
+              <template #icon>
+                <Play v-if="sync?.paused" class="w-4 h-4" />
+                <Pause v-else class="w-4 h-4" />
+              </template>
+              {{ sync?.paused ? 'Resume' : 'Pause' }}
+            </Button>
+          </div>
+        </div>
+
+        <details v-if="sync?.problems.length" class="mt-3">
+          <summary class="text-xs font-medium text-[#B42318] cursor-pointer">{{ sync.problems.length }} item(s) could not sync</summary>
+          <ul class="mt-2 space-y-1 text-xs text-[#344054] dark:text-[#CBD5E1]">
+            <li v-for="p in sync.problems" :key="p.path"><span class="font-medium">{{ p.path }}</span>: {{ p.message }}</li>
+          </ul>
+        </details>
+
+        <div class="mt-4 pt-3 border-t border-[#EAECF0] dark:border-[#1E293B]">
+          <div class="flex items-center justify-between">
+            <div class="text-xs font-semibold text-[#344054] dark:text-[#CBD5E1]">Backed-up folders</div>
+            <div class="relative">
+              <Button variant="ghost" size="sm" :disabled="busy || !syncRunning" @click="toggleBackupMenu">
+                <template #icon><HardDriveUpload class="w-4 h-4" /></template>
+                Back up a folder
+              </Button>
+              <div v-if="showBackupMenu" class="absolute right-0 mt-1 w-96 z-20 sec-card bg-white dark:bg-[#0F1E30] p-1 shadow-lg">
+                <div v-if="protectedFolders.length" class="px-2 pt-1 pb-1 text-[11px] uppercase tracking-wide text-[#98A2B3]">Protected folders</div>
+                <button
+                  v-for="f in protectedFolders"
+                  :key="f.id"
+                  class="w-full text-left px-2 py-1.5 rounded hover:bg-black/5 dark:hover:bg-white/5"
+                  @click="addBackup(f.folderPath)"
+                >
+                  <div class="text-sm text-[#101828] dark:text-[#F8FAFC]">{{ f.folderName }}</div>
+                  <div class="text-[11px] text-[#667085] truncate">{{ f.folderPath }}</div>
+                </button>
+                <button class="w-full text-left px-2 py-1.5 rounded text-sm text-[#122D55] dark:text-[#93C5FD] hover:bg-black/5 dark:hover:bg-white/5" @click="addBackup()">
+                  Choose another folder…
+                </button>
+              </div>
+            </div>
+          </div>
+          <p v-if="!backups.length" class="mt-1 text-xs text-[#667085] dark:text-[#94A3B8]">
+            Back up any folder on this PC, such as a protected folder. It is encrypted and kept in "PC Backups" in your vault, with version history.
+          </p>
+          <ul v-else class="mt-1">
+            <li v-for="f in backups" :key="f.rootId" class="flex items-center justify-between gap-2 py-1 text-xs">
+              <span class="truncate text-[#344054] dark:text-[#CBD5E1]">
+                {{ f.localPath }}
+                <span v-if="!f.available" class="text-[#B54708]"> (waiting: locked or not found)</span>
+              </span>
+              <button class="p-1 rounded text-[#667085] hover:bg-black/5 dark:hover:bg-white/5" title="Stop backing up" @click="removeBackup(f)">
+                <X class="w-3.5 h-3.5" />
+              </button>
+            </li>
+          </ul>
+        </div>
+      </div>
+
       <div class="flex flex-wrap items-center justify-between gap-3">
         <nav class="flex items-center gap-1 text-sm">
           <template v-if="!showTrash">
@@ -488,6 +717,9 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
                     <Button v-if="item.type === 'file'" variant="ghost" size="sm" title="Download" :disabled="busy" @click="download(item)">
                       <Download class="w-4 h-4" />
                     </Button>
+                    <Button v-if="item.type === 'file'" variant="ghost" size="sm" title="Versions" :disabled="busy" @click="showVersions(item)">
+                      <History class="w-4 h-4" />
+                    </Button>
                     <Button variant="ghost" size="sm" title="Rename" :disabled="busy || item.nameUnreadable" @click="rename(item)">
                       <Pencil class="w-4 h-4" />
                     </Button>
@@ -510,5 +742,35 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
         </table>
       </div>
     </template>
+    <!-- Version history (FR-SYNC-06, FR-SYNC-07) -->
+    <div v-if="versionsFor" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" @click.self="versionsFor = null">
+      <div class="sec-card bg-white dark:bg-[#0F1E30] w-full max-w-lg p-5" role="dialog" aria-modal="true">
+        <div class="flex items-center justify-between mb-2">
+          <h3 class="text-base font-semibold text-[#101828] dark:text-[#F8FAFC] truncate">Versions of {{ versionsFor.name }}</h3>
+          <button class="p-1 rounded text-[#667085] hover:bg-black/5 dark:hover:bg-white/5" title="Close" @click="versionsFor = null">
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+        <p class="text-xs text-[#667085] dark:text-[#94A3B8] mb-3">
+          Secapper keeps the last 10 versions of a file, and every version from the last 30 days. Restoring makes that version the newest one again.
+        </p>
+        <div v-if="versionsLoading" class="text-sm text-[#667085] py-4">Loading…</div>
+        <ul v-else class="divide-y divide-[#F2F4F7] dark:divide-[#1E293B] max-h-80 overflow-auto">
+          <li v-for="v in versions" :key="v.versionId" class="flex items-center justify-between gap-3 py-2">
+            <div>
+              <div class="text-sm text-[#101828] dark:text-[#F8FAFC]">
+                {{ new Date(v.createdAt).toLocaleString() }}
+                <span v-if="v.isCurrent" class="ml-1 rounded bg-[#ECFDF3] px-1.5 py-0.5 text-[11px] font-medium text-[#027A48]">Current</span>
+              </div>
+              <div class="text-xs text-[#667085]">{{ formatSize(v.size) }} · {{ v.deviceName }}</div>
+            </div>
+            <Button v-if="!v.isCurrent" variant="secondary" size="sm" :disabled="busy" @click="restoreVersion(v)">
+              <template #icon><RotateCcw class="w-3.5 h-3.5" /></template>
+              Restore
+            </Button>
+          </li>
+        </ul>
+      </div>
+    </div>
   </div>
 </template>

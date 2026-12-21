@@ -43,10 +43,16 @@ chunk storage, and call it over HTTP.
 | Transfers | `POST /v1/uploads`, `GET/DELETE /v1/uploads/{id}`, `POST /v1/uploads/{id}/complete`, `GET /v1/items/{id}/versions/{vid}/download` |
 | Versions | `GET /v1/items/{id}/versions`, `POST /v1/items/{id}/versions/{vid}/restore` |
 | Sync | `GET /v1/changes` |
+| Realtime (Phase 4) | WebSocket `/v1/realtime` (protocol in the description of [openapi.yaml](../docs/api/openapi.yaml)) |
 
-Later phases: cloud locked folders (`/lock`, `/subtree-keys`), the realtime WebSocket and push
-notifications, activity and alerts, AI insights, and the clean-up jobs (trash after 30 days,
-change feed after 90 days, abandoned upload chunks, deleted accounts).
+Phase 4 added the realtime channel (`src/realtime.ts`) and retention (`src/retention.ts`): a file
+keeps its last 10 versions plus every version from the last 30 days, and an hourly sweep deletes
+items that have been in the trash for 30 days. Stored chunks are freed only when no remaining
+version reads them.
+
+Later phases: cloud locked folders (`/lock`, `/subtree-keys`), push notifications, activity and
+alerts, AI insights, and the other clean-up jobs (change feed after 90 days, abandoned upload
+chunks, deleted accounts).
 
 ## Layout
 

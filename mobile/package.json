@@ -1,0 +1,40 @@
+{
+  "name": "secapper-mobile",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Secapper for Android: Capacitor app with the same encryption and account as the desktop app (Phase 5).",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "android": "npm run build && cap sync android && cap open android",
+    "sync": "npm run build && cap sync android"
+  },
+  "dependencies": {
+    "@aparajita/capacitor-biometric-auth": "^10.0.0",
+    "@aparajita/capacitor-secure-storage": "^8.0.1",
+    "@capacitor-community/privacy-screen": "^8.0.0",
+    "@capacitor/android": "^8.7.1",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/core": "^8.7.1",
+    "@capacitor/device": "^8.0.3",
+    "@capacitor/filesystem": "^8.1.6",
+    "@capacitor/preferences": "^8.0.1",
+    "@capacitor/share": "^8.0.3",
+    "@secapper/cloud": "file:../packages/cloud",
+    "@secapper/crypto": "file:../packages/crypto",
+    "lucide-vue-next": "^0.475.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.7.1",
+    "@types/node": "^22.13.4",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.5.2",
+    "tailwindcss": "^3.4.17",
+    "typescript": "~5.7.2",
+    "vite": "^6.1.0",
+    "vue-tsc": "^2.2.12"
+  }
+}

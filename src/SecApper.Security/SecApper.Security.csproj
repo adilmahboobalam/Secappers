@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\app.ico" />
+    <!-- Trained by ai/secapper_ai/train_ransomware.py -->
+    <EmbeddedResource Include="Ransomware\ransomware-model.json" LogicalName="SecApper.Security.Ransomware.ransomware-model.json" />
   </ItemGroup>
 
 </Project>

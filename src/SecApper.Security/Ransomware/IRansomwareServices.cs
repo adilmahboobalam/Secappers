@@ -18,7 +18,8 @@ public record ThreatAssessment(
     int Score,
     ThreatLevel Level,
     List<string> Indicators,
-    int AffectedFilesCount);
+    int AffectedFilesCount,
+    double? ModelProbability = null);
 
 public record FileActivityEvent(
     string FolderPath,

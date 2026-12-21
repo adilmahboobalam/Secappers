@@ -40,6 +40,7 @@ public partial class MainWindow : Window
     private readonly ILockedFolderAccessMonitorService _accessMonitor;
     private readonly IExplorerWindowMonitorService _explorerWindowMonitor;
     private CloudService? _cloud;
+    private SyncHost? _sync;
     private UnlockDialog? _activeUnlockDialog;
     private string? _activeUnlockFolderId;
     private VueBridgeController? _bridge;
@@ -206,7 +207,11 @@ public partial class MainWindow : Window
                 new DpapiSessionStore(),
                 CloudService.DefaultDeviceName(),
                 appVersion);
-            _bridge.Cloud = new CloudBridgeController(this, _cloud, _bridge.SendEvent);
+            // Sync runs while the vault is unlocked; a Panic Lock sent from another device runs here.
+            _sync = new SyncHost(_cloud, _bridge.SendEvent,
+                () => Dispatcher.InvokeAsync(() => RunTrayLockAsync(panic: true)).Task.Unwrap());
+            _bridge.Cloud = new CloudBridgeController(this, _cloud, _sync, _bridge.SendEvent);
+            _ = _sync.InitializeAsync();
 
             // Connect WebView2 IPC message listener
             webView.CoreWebView2.WebMessageReceived += async (s, args) =>
@@ -428,6 +433,14 @@ public partial class MainWindow : Window
                 bool critical = alert.Assessment.Level == ThreatLevel.Critical;
                 int lockedCount = 0;
 
+                // First of all: damaged files must not replace good cloud copies (architecture.md 6.5).
+                if (critical || alert.Assessment.Level == ThreatLevel.High)
+                {
+                    _sync?.PauseForThreat(
+                        "Ransomware protection saw suspicious activity on this PC, so sync is paused and your cloud copies stay as they were. " +
+                        "Resume sync once the PC is clean; damaged files can be restored from version history.");
+                }
+
                 if (critical)
                 {
                     lockedCount = await _ransomwareService.LockAllFoldersAsync();
@@ -539,6 +552,8 @@ public partial class MainWindow : Window
         _explorerWindowMonitor.Stop();
         _explorerWindowMonitor.Dispose();
         _trayService.Dispose();
+        // Not awaited: every sync pass saves its state, so stopping part-way loses nothing.
+        _ = _sync?.StopAsync();
         _cloud?.Dispose();
         base.OnClosing(e);
     }

@@ -10,13 +10,16 @@ import { createApp } from '../src/app.js';
 import { createDevVerifier, signDevToken } from '../src/auth.js';
 import { loadConfig } from '../src/config.js';
 import { connectDatabase, type Database } from '../src/db.js';
-import { createLocalStorage } from '../src/storage.js';
+import { createRealtimeHub, type RealtimeHub } from '../src/realtime.js';
+import { createLocalStorage, type BlobStorage } from '../src/storage.js';
 
 export const SECRET = 'test-secret-test-secret-test-secret-123';
 
 export interface TestServer {
   url: string;
   db: Database;
+  storage: BlobStorage;
+  hub: RealtimeHub;
   events: Array<{ userId: string; event: { type: string; [k: string]: unknown } }>;
   stop(): Promise<void>;
 }
@@ -48,20 +51,30 @@ export async function startServer(env: Record<string, string> = {}): Promise<Tes
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const config = loadConfig({ ...base, PUBLIC_URL: url } as NodeJS.ProcessEnv);
   db = await connectDatabase(config.MONGODB_URI, config.MONGODB_DB);
+  const verifier = createDevVerifier(SECRET);
+  const storage = createLocalStorage(config);
+  const hub = createRealtimeHub({ db, verifier, pingIntervalMs: 60_000, authTimeoutMs: 2_000 });
   const app = createApp({
     config,
     db,
-    verifier: createDevVerifier(SECRET),
-    storage: createLocalStorage(config),
-    notify: (userId, event) => events.push({ userId, event }),
+    verifier,
+    storage,
+    notify: (userId, event) => {
+      events.push({ userId, event });
+      hub.notify(userId, event);
+    },
   });
   server.on('request', app);
+  hub.attach(server);
 
   return {
     url,
     db,
+    storage,
+    hub,
     events,
     async stop() {
+      hub.close();
       await new Promise((r) => server.close(r));
       await db.close();
       await mongo.stop();
@@ -91,6 +104,7 @@ export function keyBundle() {
 
 export interface Client {
   uid: string;
+  token: string;
   deviceId?: string;
   call(method: string, path: string, body?: unknown): Promise<{ status: number; body: any; headers: Headers }>;
 }
@@ -99,6 +113,7 @@ export function client(server: TestServer, uid: string, opts: { emailVerified?: 
   const token = signDevToken(SECRET, { uid, ...opts });
   const c: Client = {
     uid,
+    token,
     async call(method, p, body) {
       const headers: Record<string, string> = { authorization: `Bearer ${token}` };
       if (c.deviceId) headers['x-device-id'] = c.deviceId;

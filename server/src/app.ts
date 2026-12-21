@@ -5,11 +5,15 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { z } from 'zod';
+import { createActivityLog } from './activity.js';
+import { createAnomalyMonitor, localScorer, remoteScorer, type AnomalyMonitor } from './anomaly.js';
 import { authenticate, signDevToken, type TokenVerifier } from './auth.js';
 import type { Config } from './config.js';
 import type { Database } from './db.js';
 import { AppError, errorHandler, unknownRoute } from './errors.js';
 import { accountRoutes } from './routes/account.js';
+import { activityRoutes, alertRoutes } from './routes/activity.js';
+import { insightRoutes } from './routes/insights.js';
 import { changeRoutes } from './routes/changes.js';
 import { deviceRoutes, type Notifier } from './routes/devices.js';
 import { itemRoutes } from './routes/items.js';
@@ -24,9 +28,19 @@ export interface AppDeps {
   verifier: TokenVerifier;
   storage: BlobStorage;
   notify?: Notifier;
+  /** Receives the anomaly monitor the app creates (tests wait on it). */
+  onMonitor?: (monitor: AnomalyMonitor) => void;
 }
 
-export function createApp({ config, db, verifier, storage, notify = () => {} }: AppDeps) {
+export function createApp({ config, db, verifier, storage, notify = () => {}, onMonitor }: AppDeps) {
+  const monitor = createAnomalyMonitor({
+    db,
+    notify,
+    scorer: config.AI_SERVICE_URL ? remoteScorer(config.AI_SERVICE_URL, config.AI_SERVICE_TOKEN) : localScorer,
+    debounceMs: config.ANOMALY_DEBOUNCE_MS,
+  });
+  onMonitor?.(monitor);
+  const activity = createActivityLog(db, (doc) => monitor.onActivity(doc));
   const app = express();
   app.disable('x-powered-by');
   if (config.TRUST_PROXY) app.set('trust proxy', 1);
@@ -44,6 +58,12 @@ export function createApp({ config, db, verifier, storage, notify = () => {} }: 
   if (storage.router) app.use('/local-blobs', storage.router);
 
   app.use(express.json({ limit: '2mb' }));
+  // Country of the caller, only from a trusted proxy header (FR-AI-01 "unusual country").
+  app.use((req, res, next) => {
+    const c = config.COUNTRY_HEADER ? req.get(config.COUNTRY_HEADER) : undefined;
+    if (c && /^[A-Za-z]{2}$/.test(c)) res.locals.country = c.toUpperCase();
+    next();
+  });
 
   app.get('/v1/health', (_req, res) => {
     res.json({ status: 'ok', version: API_VERSION, authMode: config.AUTH_MODE });
@@ -72,10 +92,13 @@ export function createApp({ config, db, verifier, storage, notify = () => {} }: 
       handler: (_req, _res, next) => next(new AppError(429, 'rate_limited', 'Too many requests. Wait a moment and try again.')),
     }),
   );
-  v1.use('/account', accountRoutes(db, config));
-  v1.use('/devices', deviceRoutes(db, notify));
-  v1.use('/items', itemRoutes(db, storage, notify));
-  v1.use('/uploads', uploadRoutes(db, storage, notify));
+  v1.use('/account', accountRoutes(db, config, activity));
+  v1.use('/devices', deviceRoutes(db, notify, activity));
+  v1.use('/items', itemRoutes(db, storage, notify, activity));
+  v1.use('/uploads', uploadRoutes(db, storage, notify, activity));
+  v1.use('/activity', activityRoutes(db, activity));
+  v1.use('/alerts', alertRoutes(db, notify, activity));
+  v1.use('/insights', insightRoutes(db, config));
   v1.use('/changes', changeRoutes(db));
   app.use('/v1', v1);
 

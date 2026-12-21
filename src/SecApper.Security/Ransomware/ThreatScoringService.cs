@@ -6,8 +6,27 @@ using SecApper.Security.Models;
 
 namespace SecApper.Security.Ransomware;
 
+/// <summary>
+/// Scores a window of file activity. The trained classifier (FR-AI-03) decides whether to alert;
+/// the fixed rules explain the alert, and decide on their own only if the model cannot be loaded.
+/// A known ransomware extension is still enough for a High alert by itself.
+/// </summary>
 public class ThreatScoringService : IThreatScoringService
 {
+    private readonly RansomwareClassifier? _model;
+    private readonly Func<string, byte[]?> _sample;
+
+    public ThreatScoringService() : this(RansomwareClassifier.Shipped, RansomwareFeatures.ReadSample) { }
+
+    public ThreatScoringService(RansomwareClassifier? model, Func<string, byte[]?> sample)
+    {
+        _model = model;
+        _sample = sample;
+    }
+
+    /// <summary>False when the app runs on the rules alone.</summary>
+    public bool ModelLoaded => _model != null;
+
     private static readonly HashSet<string> SuspiciousExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".locked", ".crypto", ".crypted", ".enc", ".crypt", ".wncry", ".stop", ".djvu",
@@ -24,6 +43,7 @@ public class ThreatScoringService : IThreatScoringService
         }
 
         int score = 0;
+        bool knownExtension = false;
         var indicators = new List<string>();
         var affectedFiles = eventList.Select(e => e.FilePath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         int affectedCount = affectedFiles.Count;
@@ -40,6 +60,7 @@ public class ThreatScoringService : IThreatScoringService
             if (suspiciousFileMatches.Count > 0)
             {
                 score += 50;
+                knownExtension = true;
                 indicators.Add($"Detected {suspiciousFileMatches.Count} file(s) with known ransomware extension(s) ({Path.GetExtension(suspiciousFileMatches[0].FilePath)})");
             }
         }
@@ -90,6 +111,29 @@ public class ThreatScoringService : IThreatScoringService
 
         // Cap score at 100
         score = Math.Min(100, score);
+
+        if (_model != null)
+        {
+            var ordered = eventList.OrderBy(e => e.Timestamp).ToList();
+            double[] features = RansomwareFeatures.Compute(ordered, _sample);
+            double p = _model.Predict(features);
+            int modelScore = (int)Math.Round(p * 100);
+            // Rules alone stay below the alert line, except a known ransomware extension.
+            int ruleScore = knownExtension ? Math.Clamp(score, 50, 89) : Math.Min(score, 49);
+            int final = Math.Max(modelScore, ruleScore);
+            var reasons = new List<string>();
+            if (p >= 0.5)
+            {
+                reasons.Add($"AI model: {p:P0} likely ransomware");
+                reasons.AddRange(RansomwareFeatures.Describe(features));
+            }
+            reasons.AddRange(indicators);
+            ThreatLevel modelLevel = p >= _model.CriticalThreshold ? ThreatLevel.Critical
+                : final >= 50 ? ThreatLevel.High
+                : final >= 25 ? ThreatLevel.Medium
+                : ThreatLevel.Low;
+            return new ThreatAssessment(final, modelLevel, reasons, affectedCount, p);
+        }
 
         ThreatLevel level = score switch
         {

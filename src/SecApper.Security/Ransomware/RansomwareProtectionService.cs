@@ -85,6 +85,10 @@ public class RansomwareProtectionService : IRansomwareProtectionService
         if (Path.GetFileName(fullPath).Equals("desktop.ini", StringComparison.OrdinalIgnoreCase))
             return;
 
+        // Changes sync itself makes (downloads, moves, conflict copies) are not an attack.
+        if (IsSyncWrite(fullPath) || IsSyncWrite(oldPath))
+            return;
+
         _eventQueue.Enqueue(new FileActivityEvent(folderPath, fullPath, changeType, DateTime.UtcNow, oldPath));
     }
 
@@ -119,6 +123,47 @@ public class RansomwareProtectionService : IRansomwareProtectionService
 
     public int MonitoredFolderCount => _monitoredFolders.Count;
 
+    public const string SyncFolderIdPrefix = "sync:";
+
+    /// <summary>The Vault folder and backed-up folders, watched while sync runs.</summary>
+    private volatile IReadOnlyList<FolderRecord> _syncFolders = [];
+
+    /// <summary>Paths sync is writing, and until when their events are ignored.</summary>
+    private readonly ConcurrentDictionary<string, DateTime> _syncWrites = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan SyncWriteGrace = TimeSpan.FromSeconds(30);
+
+    public void IgnoreLocalWrite(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        _syncWrites[Path.GetFullPath(path).TrimEnd('\\')] = DateTime.UtcNow + SyncWriteGrace;
+    }
+
+    private bool IsSyncWrite(string? path)
+    {
+        if (string.IsNullOrEmpty(path) || _syncWrites.IsEmpty) return false;
+        // Downloads are written next to the file first, then renamed over it.
+        if (path.EndsWith(".secapper-download", StringComparison.OrdinalIgnoreCase)) return true;
+        var now = DateTime.UtcNow;
+        bool hit = false;
+        foreach (var (p, until) in _syncWrites)
+        {
+            if (until < now)
+            {
+                _syncWrites.TryRemove(p, out _);
+                continue;
+            }
+            // The path itself, or anything inside a folder that sync moves or removes.
+            if (path.Equals(p, StringComparison.OrdinalIgnoreCase) || path.StartsWith(p + "\\", StringComparison.OrdinalIgnoreCase)) hit = true;
+        }
+        return hit;
+    }
+
+    public Task SetSyncFoldersAsync(IReadOnlyList<FolderRecord> folders)
+    {
+        _syncFolders = folders.Where(f => f.Id.StartsWith(SyncFolderIdPrefix, StringComparison.Ordinal)).ToList();
+        return RefreshMonitoringAsync();
+    }
+
     public async Task RefreshMonitoringAsync()
     {
         if (_isDisposed) return;
@@ -137,10 +182,14 @@ public class RansomwareProtectionService : IRansomwareProtectionService
             var shouldWatch = folders
                 .Where(f => f.Status == FolderStatus.Unlocked && Directory.Exists(f.FolderPath))
                 .ToDictionary(f => f.Id);
+            foreach (var f in _syncFolders)
+            {
+                if (Directory.Exists(f.FolderPath)) shouldWatch.TryAdd(f.Id, f);
+            }
 
             foreach (var folderId in _monitoredFolders.Keys)
             {
-                if (!shouldWatch.ContainsKey(folderId))
+                if (!shouldWatch.ContainsKey(folderId) && !AttackSimulator.IsSimulation(folderId))
                 {
                     StopMonitoringFolder(folderId);
                 }
@@ -213,8 +262,8 @@ public class RansomwareProtectionService : IRansomwareProtectionService
                 // Raise event to UI
                 ThreatDetected?.Invoke(this, alert);
 
-                // Asynchronously record security event
-                _ = Task.Run(async () =>
+                // Asynchronously record security event (a simulation records its own result)
+                if (!AttackSimulator.IsSimulation(entry.Folder.Id)) _ = Task.Run(async () =>
                 {
                     await _databaseService.AddSecurityEventAsync(new SecurityEvent
                     {

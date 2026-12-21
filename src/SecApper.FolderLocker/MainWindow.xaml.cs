@@ -210,30 +210,54 @@ public partial class MainWindow : Window
             // Sync runs while the vault is unlocked; a Panic Lock sent from another device runs here.
             _sync = new SyncHost(_cloud, _bridge.SendEvent,
                 () => Dispatcher.InvokeAsync(() => RunTrayLockAsync(panic: true)).Task.Unwrap());
+            _sync.Ransomware = _ransomwareService;
+            _sync.RansomwareProtectionOn = async () =>
+                (await _db.GetSettingAsync(RansomwareProtectionService.ProtectionEnabledSettingKey, "true") ?? "true") == "true";
             _bridge.Cloud = new CloudBridgeController(this, _cloud, _sync, _bridge.SendEvent);
             _ = _sync.InitializeAsync();
 
-            // Connect WebView2 IPC message listener
+            // The page the app trusts: the built Vue app, or the Vite dev server in Debug builds only.
+            string wwwrootDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wwwroot");
+            bool bundled = Directory.Exists(wwwrootDir);
+#if !DEBUG
+            if (!bundled) throw new DirectoryNotFoundException("The app files (wwwroot) are missing. Reinstall SecApper.");
+#endif
+            var appOrigin = new Uri(bundled ? "https://app.secapper.local/" : "http://localhost:5173/");
+            bool IsApp(string url) =>
+                Uri.TryCreate(url, UriKind.Absolute, out var u) &&
+                Uri.Compare(u, appOrigin, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0;
+
+            // Bridge messages are accepted only from the app itself: a page from anywhere else
+            // (if the WebView were ever sent there) must not reach vault or folder actions.
             webView.CoreWebView2.WebMessageReceived += async (s, args) =>
             {
+                if (!IsApp(args.Source)) return;
                 await _bridge.HandleMessageAsync(args.WebMessageAsJson);
             };
+            // The WebView never leaves the app. Web links open in the user's browser instead.
+            webView.CoreWebView2.NavigationStarting += (s, e) =>
+            {
+                if (IsApp(e.Uri)) return;
+                e.Cancel = true;
+                OpenExternally(e.Uri);
+            };
+            webView.CoreWebView2.NewWindowRequested += (s, e) =>
+            {
+                e.Handled = true;
+                OpenExternally(e.Uri);
+            };
 
-            // Map Virtual Host to the built Vue 3 / Vite assets
-            string wwwrootDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wwwroot");
-            if (Directory.Exists(wwwrootDir))
+            if (bundled)
             {
                 webView.CoreWebView2.SetVirtualHostNameToFolderMapping(
                     "app.secapper.local",
                     wwwrootDir,
                     CoreWebView2HostResourceAccessKind.Allow);
-
                 webView.Source = new Uri("https://app.secapper.local/index.html");
             }
             else
             {
-                // Development fallback URL
-                webView.Source = new Uri("http://localhost:5173/");
+                webView.Source = appOrigin; // Debug: Vite dev server
             }
 
             // Start background monitor services
@@ -426,6 +450,8 @@ public partial class MainWindow : Window
     /// </summary>
     private void OnThreatDetected(object? sender, ThreatAlert alert)
     {
+        if (AttackSimulator.IsSimulation(alert.FolderId)) return; // the test tool reports its own result
+
         _ = Dispatcher.InvokeAsync(async () =>
         {
             try
@@ -436,6 +462,9 @@ public partial class MainWindow : Window
                 // First of all: damaged files must not replace good cloud copies (architecture.md 6.5).
                 if (critical || alert.Assessment.Level == ThreatLevel.High)
                 {
+                    // Remembered so the files changed since can be restored (FR-RAN-04). The score covers
+                    // the last 10 seconds, so the attack began at most that long before the alert.
+                    await _db.SetSettingAsync(RansomwareIncidentSettingKey, alert.Timestamp.AddSeconds(-20).ToString("o"));
                     _sync?.PauseForThreat(
                         "Ransomware protection saw suspicious activity on this PC, so sync is paused and your cloud copies stay as they were. " +
                         "Resume sync once the PC is clean; damaged files can be restored from version history.");
@@ -484,6 +513,19 @@ public partial class MainWindow : Window
                 {
                     _bridge?.SendEvent("folderChanged", new { id = alert.FolderId, status = FolderStatus.Locked.ToString() });
                 }
+
+                // Tell the user's other devices (FR-RAN-02). Folder names and paths stay on this PC.
+                if (_sync is not null && alert.Assessment.Level >= ThreatLevel.High)
+                {
+                    var actions = new List<string> { "sync_paused" };
+                    if (lockedCount > 0) actions.Add("local_folders_locked");
+                    _ = _sync.RaiseRansomwareAlertAsync(
+                        critical ? "critical" : "high",
+                        alert.Assessment.ModelProbability ?? alert.Assessment.Score / 100.0,
+                        alert.Timestamp,
+                        alert.Assessment.Indicators.Where(i => !i.Contains('\\') && !i.Contains('/')).ToList(),
+                        actions);
+                }
             }
             catch (Exception ex)
             {
@@ -491,6 +533,8 @@ public partial class MainWindow : Window
             }
         });
     }
+
+    public const string RansomwareIncidentSettingKey = "RansomwareIncidentSince";
 
     private async Task RunTrayLockAsync(bool panic)
     {
@@ -556,5 +600,19 @@ public partial class MainWindow : Window
         _ = _sync?.StopAsync();
         _cloud?.Dispose();
         base.OnClosing(e);
+    }
+
+    /// <summary>Opens an https link in the default browser. Anything else (file:, javascript:, other schemes) is ignored.</summary>
+    private static void OpenExternally(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme != Uri.UriSchemeHttps) return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch
+        {
+            // No browser: nothing to do.
+        }
     }
 }

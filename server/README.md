@@ -32,7 +32,7 @@ npm test
 Tests start the real app against an in-memory MongoDB (downloaded on the first run) and local
 chunk storage, and call it over HTTP.
 
-## What is built (Phase 2)
+## What is built
 
 | Area | Endpoints |
 |---|---|
@@ -40,19 +40,26 @@ chunk storage, and call it over HTTP.
 | Account and keys | `POST/GET/PATCH/DELETE /v1/account`, `GET/PUT /v1/account/keys`, `PUT /v1/account/keys/passphrase`, `PUT /v1/account/keys/recovery`, `GET /v1/account/usage` |
 | Devices | `GET/POST /v1/devices`, `PATCH /v1/devices/me`, `GET /v1/devices/me/commands`, `POST /v1/devices/me/commands/{id}/ack`, `PATCH/DELETE /v1/devices/{id}`, `POST /v1/devices/{id}/commands` |
 | Items | `GET /v1/items`, `POST /v1/items/folders`, `GET/PATCH/DELETE /v1/items/{id}`, `POST /v1/items/{id}/restore` |
+| Locked folders (Phase 8) | `GET /v1/items/{id}/subtree-keys`, `PUT/DELETE /v1/items/{id}/lock` |
 | Transfers | `POST /v1/uploads`, `GET/DELETE /v1/uploads/{id}`, `POST /v1/uploads/{id}/complete`, `GET /v1/items/{id}/versions/{vid}/download` |
 | Versions | `GET /v1/items/{id}/versions`, `POST /v1/items/{id}/versions/{vid}/restore` |
 | Sync | `GET /v1/changes` |
 | Realtime (Phase 4) | WebSocket `/v1/realtime` (protocol in the description of [openapi.yaml](../docs/api/openapi.yaml)) |
+| Activity and alerts (Phase 6) | `GET/POST /v1/activity`, `GET /v1/activity/export`, `GET/POST /v1/alerts`, `PATCH /v1/alerts/{id}` |
+| Insights (Phase 6) | `GET /v1/insights/security`, `POST /v1/insights/recommendations/{id}/dismiss`, `GET /v1/insights/storage` |
+| Two-step sign-in, development server only (Phase 7) | `/v1/dev/mfa/*` (Firebase does this in production) |
 
 Phase 4 added the realtime channel (`src/realtime.ts`) and retention (`src/retention.ts`): a file
 keeps its last 10 versions plus every version from the last 30 days, and an hourly sweep deletes
 items that have been in the trash for 30 days. Stored chunks are freed only when no remaining
 version reads them.
 
-Later phases: cloud locked folders (`/lock`, `/subtree-keys`), push notifications, activity and
-alerts, AI insights, and the other clean-up jobs (change feed after 90 days, abandoned upload
-chunks, deleted accounts).
+The same hourly job removes accounts whose owners deleted them (Phase 8): every request for such
+an account gets `403 account_deleted` at once, and the job deletes its items, versions, stored
+files, devices and history.
+
+Not built yet: push notifications (they need the Firebase project), and trimming the change feed
+after 90 days and abandoned upload chunks (upload sessions themselves expire).
 
 ## Layout
 

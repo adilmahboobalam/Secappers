@@ -65,7 +65,7 @@ public sealed record SyncStatus(
     IReadOnlyList<SyncProblem> Problems,
     IReadOnlyList<SyncFolderInfo> Folders);
 
-public sealed class SyncEngine : IAsyncDisposable
+public sealed partial class SyncEngine : IAsyncDisposable
 {
     private readonly CloudService _cloud;
     private readonly SyncOptions _o;
@@ -108,8 +108,28 @@ public sealed class SyncEngine : IAsyncDisposable
 
     public event Action<SyncStatus>? StatusChanged;
 
+    /// <summary>
+    /// Raised just before sync writes, moves or removes a local path, so ransomware protection does
+    /// not take sync's own changes for an attack.
+    /// </summary>
+    public event Action<string>? LocalWrite;
+
+    private void Touch(params string[] paths)
+    {
+        var handler = LocalWrite;
+        if (handler is null) return;
+        foreach (var p in paths) handler(p);
+    }
+
+    /// <summary>The local folders sync keeps: the Vault folder and backed-up folders.</summary>
+    public IReadOnlyList<(string RootId, string LocalPath)> LocalRoots =>
+        _state?.Roots.Select(r => (r.RootId, r.LocalPath)).ToList() ?? [];
+
     /// <summary>A command for this PC from another device: (commandId, type), e.g. panic_lock.</summary>
     public event Action<string, string>? CommandReceived;
+
+    /// <summary>A security alert on the account, from the realtime channel: (alertId, kind, severity, summary).</summary>
+    public event Action<string, string, string, string>? AlertReceived;
 
     /// <summary>This PC was signed out from another device; the app should forget the session.</summary>
     public event Action? DeviceSignedOut;
@@ -172,6 +192,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     if (seq > (_state?.LastSeq ?? -1)) RequestSync();
                 };
                 _realtime.CommandReceived += (id, type) => CommandReceived?.Invoke(id, type);
+                _realtime.AlertReceived += (id, kind, severity, summary) => AlertReceived?.Invoke(id, kind, severity, summary);
                 _realtime.DeviceSignedOut += () => DeviceSignedOut?.Invoke();
                 _realtime.ConnectionChanged += _ => Publish();
                 _realtime.Start();
@@ -500,7 +521,8 @@ public sealed class SyncEngine : IAsyncDisposable
     }
 
     /// <summary>Cloud items under a root by relative path (and back), as they should appear on disk.</summary>
-    private sealed record CloudTree(Dictionary<string, string> PathToId, Dictionary<string, string> IdToPath);
+    /// <param name="LockedRels">Locked folders: nothing inside them is synced either way.</param>
+    private sealed record CloudTree(Dictionary<string, string> PathToId, Dictionary<string, string> IdToPath, List<string> LockedRels);
 
     private static CloudTree BuildCloudTree(SyncState s, SyncRoot root)
     {
@@ -513,6 +535,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 .ToList());
         var pathToId = new Dictionary<string, string>(PathRules.Comparer);
         var idToPath = new Dictionary<string, string>();
+        var lockedRels = new List<string>();
         var queue = new Queue<(string? Id, string Rel)>();
         queue.Enqueue((root.CloudFolderId, ""));
         while (queue.TryDequeue(out var folder))
@@ -520,7 +543,7 @@ public sealed class SyncEngine : IAsyncDisposable
             if (!children.TryGetValue(folder.Id ?? "", out var list)) continue;
             foreach (var (id, e) in list)
             {
-                if (e.NameUnreadable) continue;
+                if (e.NameUnreadable || e.InLockedFolder) continue;
                 string name = PathRules.LocalName(e.Name);
                 if (PathRules.IsIgnored(name)) continue;
                 // Backups of protected folders live in the vault but are not copied into Vault folders.
@@ -529,10 +552,11 @@ public sealed class SyncEngine : IAsyncDisposable
                 for (int n = 2; pathToId.ContainsKey(rel); n++) rel = PathRules.Combine(folder.Rel, PathRules.Numbered(name, n));
                 pathToId[rel] = id;
                 idToPath[id] = rel;
-                if (e.IsFolder) queue.Enqueue((id, rel));
+                if (e.IsFolder && !e.Locked) queue.Enqueue((id, rel));
+                if (e.Locked) lockedRels.Add(rel);
             }
         }
-        return new CloudTree(pathToId, idToPath);
+        return new CloudTree(pathToId, idToPath, lockedRels);
     }
 
     /// <summary>Makes sure a backup folder has its cloud folder "PC Backups/&lt;PC&gt;/&lt;folder&gt;".</summary>
@@ -609,7 +633,7 @@ public sealed class SyncEngine : IAsyncDisposable
         if (twoWay) await ApplyCloudMovesAsync(root, baseMap, tree, ct);
         await ApplyCloudEditsAndDeletesAsync(s, root, baseMap, tree, twoWay, ct);
         await TakeNewCloudItemsAsync(s, root, baseMap, tree, downloads: twoWay, ct);
-        await PushLocalChangesAsync(s, root, baseMap, twoWay, ct);
+        await PushLocalChangesAsync(s, root, baseMap, twoWay, tree.LockedRels, ct);
     }
 
     /// <summary>Renames and moves made in the cloud, applied to the folder (folders first).</summary>
@@ -639,6 +663,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     SetAside(root, target);
                 }
                 Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                Touch(from, to, from + ".secapper-rename");
                 MoveLocal(from, to, b.IsFolder, caseOnly);
                 Rekey(baseMap, rel, target);
                 return Task.CompletedTask;
@@ -694,6 +719,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 await TryAsync(rel, () =>
                 {
                     ct.ThrowIfCancellationRequested();
+                    Touch(PathRules.ToLocal(root.LocalPath, rel));
                     _trash.Remove(PathRules.ToLocal(root.LocalPath, rel), isFolder: false);
                     baseMap.Remove(rel);
                     return Task.CompletedTask;
@@ -711,7 +737,10 @@ public sealed class SyncEngine : IAsyncDisposable
                 {
                     string local = PathRules.ToLocal(root.LocalPath, rel);
                     if (Directory.Exists(local) && Directory.EnumerateFileSystemEntries(local).All(e => PathRules.IsIgnored(Path.GetFileName(e))))
+                    {
+                        Touch(local);
                         _trash.Remove(local, isFolder: true);
+                    }
                     return Task.CompletedTask;
                 });
             }
@@ -742,6 +771,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     }
                     if (!downloads) return;
                     if (File.Exists(local)) SetAside(root, rel);
+                    Touch(local);
                     Directory.CreateDirectory(local);
                     baseMap[rel] = new BaseEntry { ItemId = id, IsFolder = true };
                     return;
@@ -783,10 +813,14 @@ public sealed class SyncEngine : IAsyncDisposable
     }
 
     /// <summary>Folders created, files renamed, deleted, edited and added on this PC.</summary>
-    private async Task PushLocalChangesAsync(SyncState s, SyncRoot root, Dictionary<string, BaseEntry> baseMap, bool twoWay, CancellationToken ct)
+    private async Task PushLocalChangesAsync(SyncState s, SyncRoot root, Dictionary<string, BaseEntry> baseMap, bool twoWay, List<string> lockedRels, CancellationToken ct)
     {
         var unreadable = new List<string>();
         var local = Scan(root, unreadable);
+        // Files left inside a locked folder on the PC (edited before it was locked) stay where they
+        // are: they are not uploaded, because the locked folder's key is not here.
+        foreach (var rel in local.Keys.Where(r => lockedRels.Any(l => PathRules.IsInside(r, l))).ToList()) local.Remove(rel);
+        unreadable.AddRange(lockedRels.Select(l => l)); // nothing inside counts as deleted either
         bool Readable(string rel) => !unreadable.Any(u => PathRules.Comparer.Equals(rel, u) || PathRules.IsInside(rel, u));
         bool Matches(string rel, BaseEntry b) => local.TryGetValue(rel, out var l) && l.IsFolder == b.IsFolder;
 
@@ -1083,7 +1117,9 @@ public sealed class SyncEngine : IAsyncDisposable
         string local = PathRules.ToLocal(root.LocalPath, rel);
         Directory.CreateDirectory(Path.GetDirectoryName(local)!);
         SetCurrent(rel);
+        Touch(local);
         await _cloud.DownloadVersionAsync(itemId, versionId, local, null, ct);
+        Touch(local); // a large file can take longer than the grace period
         var fi = new FileInfo(local);
         baseMap[rel] = new BaseEntry
         {
@@ -1100,6 +1136,7 @@ public sealed class SyncEngine : IAsyncDisposable
         string name = PathRules.ConflictedName(Path.GetFileName(local), _cloud.DeviceName, DateTimeOffset.Now);
         string target = Path.Combine(dir, name);
         for (int n = 2; File.Exists(target) || Directory.Exists(target); n++) target = Path.Combine(dir, PathRules.Numbered(name, n));
+        Touch(local, target);
         if (Directory.Exists(local)) Directory.Move(local, target);
         else File.Move(local, target);
     }

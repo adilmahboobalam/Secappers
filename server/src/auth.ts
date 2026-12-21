@@ -17,6 +17,8 @@ export interface AuthUser {
 
 export interface TokenVerifier {
   verify(token: string): Promise<AuthUser>;
+  /** Whether the user has a second sign-in factor (FR-ACC-04). Absent: unknown. */
+  mfaEnrolled?(uid: string): Promise<boolean>;
 }
 
 // ---- Firebase ---------------------------------------------------------------
@@ -43,6 +45,10 @@ export async function createFirebaseVerifier(config: Config): Promise<TokenVerif
       } catch {
         throw new AppError(401, 'unauthenticated', 'Sign in again.');
       }
+    },
+    async mfaEnrolled(uid) {
+      const u = await auth.getUser(uid);
+      return (u.multiFactor?.enrolledFactors.length ?? 0) > 0;
     },
   };
 }

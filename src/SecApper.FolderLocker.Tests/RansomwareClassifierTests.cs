@@ -13,6 +13,7 @@ using System.Threading;
 using SecApper.Security.Models;
 using SecApper.Security.Ransomware;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace SecApper.FolderLocker.Tests;
 
@@ -79,9 +80,11 @@ public sealed class RansomwareEndToEndTests : IDisposable
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "secapper-rw-" + Guid.NewGuid().ToString("N"));
     private readonly ConcurrentQueue<FileActivityEvent> _events = new();
     private readonly FileSystemWatcher _watcher;
+    private readonly ITestOutputHelper _output;
 
-    public RansomwareEndToEndTests()
+    public RansomwareEndToEndTests(ITestOutputHelper output)
     {
+        _output = output;
         Directory.CreateDirectory(_dir);
         _watcher = new FileSystemWatcher(_dir)
         {
@@ -158,6 +161,7 @@ public sealed class RansomwareEndToEndTests : IDisposable
         attack.Join();
 
         Assert.NotNull(alert);
+        _output.WriteLine($"Detected after {elapsed.TotalSeconds:F2} s (model probability {alert!.ModelProbability:F2})");
         Assert.True(elapsed < TimeSpan.FromSeconds(5), $"detected after {elapsed.TotalSeconds:F1} s");
         Assert.True(alert!.ModelProbability >= 0.6);
         Assert.Contains(alert.Indicators, i => i.StartsWith("AI model:"));

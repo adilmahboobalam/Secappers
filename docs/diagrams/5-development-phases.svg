@@ -24,37 +24,37 @@
     <text class="d" x="165" y="200">SRS, diagrams,</text><text class="d" x="165" y="216">API, encryption</text>
   </g>
   <g>
-    <circle cx="270" cy="150" r="22" fill="#0284c7"/><text x="270" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+    <circle cx="270" cy="150" r="22" fill="#16a34a"/><text x="270" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">2</text>
     <text class="p" x="270" y="100">Backend</text><text class="w" x="270" y="118">2 wks</text>
     <text class="d" x="270" y="200">API server,</text><text class="d" x="270" y="216">MongoDB, Azure</text>
   </g>
   <g>
-    <circle cx="375" cy="150" r="22" fill="#94a3b8"/><text x="375" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">3</text>
+    <circle cx="375" cy="150" r="22" fill="#16a34a"/><text x="375" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">3</text>
     <text class="p" x="375" y="100">Encryption</text><text class="w" x="375" y="118">3 wks</text>
     <text class="d" x="375" y="200">Desktop vault,</text><text class="d" x="375" y="216">sign-in</text>
   </g>
   <g>
-    <circle cx="480" cy="150" r="22" fill="#94a3b8"/><text x="480" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">4</text>
+    <circle cx="480" cy="150" r="22" fill="#16a34a"/><text x="480" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">4</text>
     <text class="p" x="480" y="100">Sync</text><text class="w" x="480" y="118">3 wks</text>
     <text class="d" x="480" y="200">Versions,</text><text class="d" x="480" y="216">cloud backup</text>
   </g>
   <g>
-    <circle cx="585" cy="150" r="22" fill="#94a3b8"/><text x="585" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">5</text>
+    <circle cx="585" cy="150" r="22" fill="#16a34a"/><text x="585" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">5</text>
     <text class="p" x="585" y="100">Android</text><text class="w" x="585" y="118">4 wks</text>
     <text class="d" x="585" y="200">Phone app,</text><text class="d" x="585" y="216">push alerts</text>
   </g>
   <g>
-    <circle cx="690" cy="150" r="22" fill="#94a3b8"/><text x="690" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">6</text>
+    <circle cx="690" cy="150" r="22" fill="#16a34a"/><text x="690" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">6</text>
     <text class="p" x="690" y="100">AI module</text><text class="w" x="690" y="118">3 wks</text>
     <text class="d" x="690" y="200">Anomalies, score,</text><text class="d" x="690" y="216">storage advice</text>
   </g>
   <g>
-    <circle cx="795" cy="150" r="22" fill="#94a3b8"/><text x="795" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">7</text>
+    <circle cx="795" cy="150" r="22" fill="#16a34a"/><text x="795" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">7</text>
     <text class="p" x="795" y="100">Testing</text><text class="w" x="795" y="118">2 wks</text>
     <text class="d" x="795" y="200">Security,</text><text class="d" x="795" y="216">performance</text>
   </g>
   <g>
-    <circle cx="900" cy="150" r="22" fill="#94a3b8"/><text x="900" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">8</text>
+    <circle cx="900" cy="150" r="22" fill="#0284c7"/><text x="900" y="155" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">8</text>
     <text class="p" x="900" y="100">Release</text><text class="w" x="900" y="118">2 wks</text>
     <text class="d" x="900" y="200">Report,</text><text class="d" x="900" y="216">final demo</text>
   </g>

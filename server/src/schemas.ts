@@ -21,6 +21,10 @@ export const encryptedName = b64url(39, 378);
 /** HMAC-SHA256: 32 bytes. */
 export const dedupHash = b64url(43);
 
+/** A locked folder (spec 6.1). */
+export const folderLockBody = () =>
+  z.object({ kdf: kdfParams, wrappedFolderKey: envelope60, sealedFolderKey: sealedKey }).strict();
+
 export const kdfParams = z
   .object({
     algorithm: z.literal('argon2id'),

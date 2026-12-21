@@ -21,6 +21,10 @@ export interface AppSettings {
   biometricUnlock: boolean;
   /** Lock the vault this many seconds after the app leaves the screen. */
   lockAfterSeconds: number;
+  /** FR-SYNC-09: stop updating offline copies in the background. */
+  syncPaused?: boolean;
+  /** FR-SYNC-09: update offline copies only on Wi-Fi (or Ethernet), not on mobile data. */
+  wifiOnly?: boolean;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -44,6 +48,41 @@ export async function saveSettings(s: AppSettings): Promise<void> {
 
 export const firebaseApiKey = import.meta.env.VITE_FIREBASE_API_KEY || null;
 
+// ---- Network: Wi-Fi or mobile data (FR-SYNC-09) ------------------------------------------
+// Android's web view reports the connection type (Network Information API); no plugin needed.
+
+interface NetworkInformation extends EventTarget {
+  type?: 'wifi' | 'cellular' | 'ethernet' | 'bluetooth' | 'wimax' | 'none' | 'other' | 'unknown';
+}
+
+function connection(): NetworkInformation | undefined {
+  return (navigator as Navigator & { connection?: NetworkInformation }).connection;
+}
+
+/** 'mobile' only when the phone says it is on mobile data; unknown counts as unmetered. */
+export function networkKind(): 'wifi' | 'mobile' | 'none' {
+  if (!navigator.onLine) return 'none';
+  return connection()?.type === 'cellular' ? 'mobile' : 'wifi';
+}
+
+/** Whether background updates may run now under the user's sync settings. */
+export function backgroundSyncAllowed(s: Pick<AppSettings, 'syncPaused' | 'wifiOnly'> | null | undefined): boolean {
+  if (s?.syncPaused) return false;
+  const kind = networkKind();
+  return kind !== 'none' && !(s?.wifiOnly && kind === 'mobile');
+}
+
+/** Calls fn when the connection changes (Wi-Fi to mobile data, offline, back online). */
+export function onNetworkChange(fn: () => void): () => void {
+  const c = connection();
+  c?.addEventListener('change', fn);
+  window.addEventListener('online', fn);
+  return () => {
+    c?.removeEventListener('change', fn);
+    window.removeEventListener('online', fn);
+  };
+}
+
 // ---- Secrets: Android Keystore ---------------------------------------------------------
 // SecureStorage encrypts with a key held in the Android Keystore (hardware-backed where the
 // phone has it). In the browser it falls back to localStorage: development only.
@@ -51,19 +90,26 @@ export const firebaseApiKey = import.meta.env.VITE_FIREBASE_API_KEY || null;
 const SESSION_KEY = 'session';
 const MASTER_KEY = 'vault-key';
 
-void SecureStorage.setKeyPrefix('secapper_');
+// Every call waits for the prefix: otherwise the first read at start-up can use the default
+// prefix, find no session and show the sign-in screen although the phone is signed in.
+const storageReady = SecureStorage.setKeyPrefix('secapper_').catch(() => undefined);
+const secure = {
+  get: async (key: string) => (await storageReady, SecureStorage.get(key)),
+  set: async (key: string, value: Parameters<typeof SecureStorage.set>[1]) => (await storageReady, SecureStorage.set(key, value)),
+  remove: async (key: string) => (await storageReady, SecureStorage.remove(key)),
+};
 
 export const secureSessionStore: SessionStore = {
   async load() {
-    const v = await SecureStorage.get(SESSION_KEY).catch(() => null);
+    const v = await secure.get(SESSION_KEY).catch(() => null);
     return v && typeof v === 'object' ? (v as unknown as Session) : null;
   },
   async save(session) {
-    await SecureStorage.set(SESSION_KEY, session as unknown as Record<string, unknown>);
+    await secure.set(SESSION_KEY, session as unknown as Record<string, unknown>);
   },
   async clear() {
-    await SecureStorage.remove(SESSION_KEY).catch(() => false);
-    await SecureStorage.remove(MASTER_KEY).catch(() => false);
+    await secure.remove(SESSION_KEY).catch(() => false);
+    await secure.remove(MASTER_KEY).catch(() => false);
   },
 };
 
@@ -101,16 +147,16 @@ export async function confirmWithBiometrics(reason: string): Promise<boolean> {
 
 /** Keeps the vault key in the Keystore-backed store, opened only after the fingerprint prompt. */
 export async function rememberVaultKey(masterKey: Uint8Array): Promise<void> {
-  await SecureStorage.set(MASTER_KEY, toBase64Url(masterKey));
+  await secure.set(MASTER_KEY, toBase64Url(masterKey));
 }
 
 export async function recallVaultKey(): Promise<Uint8Array | null> {
-  const v = await SecureStorage.get(MASTER_KEY).catch(() => null);
+  const v = await secure.get(MASTER_KEY).catch(() => null);
   return typeof v === 'string' ? fromBase64Url(v) : null;
 }
 
 export async function forgetVaultKey(): Promise<void> {
-  await SecureStorage.remove(MASTER_KEY).catch(() => false);
+  await secure.remove(MASTER_KEY).catch(() => false);
 }
 
 // ---- Device and app state --------------------------------------------------------------

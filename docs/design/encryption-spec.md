@@ -235,8 +235,10 @@ metadataKey    = HKDF(LFK, "secapper/v1/metadata")
 dedupKey       = HKDF(LFK, "secapper/v1/dedup")
 ```
 
-So the vault master key alone cannot read the names or contents of a locked folder. A locked folder
-inside another locked folder uses the nearest one's `LFK`.
+So the vault master key alone cannot read the names or contents of a locked folder. Locks are not
+nested: the server refuses to lock a folder that is inside a locked folder or that contains one
+(`409 conflict`), and it refuses to move an item into or out of a locked folder
+(`409 lock_boundary`).
 
 ### 6.2 Sealing to the recovery key (ECIES)
 

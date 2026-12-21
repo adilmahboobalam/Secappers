@@ -39,7 +39,7 @@ export async function securityInsights(db: Database, config: Config, user: UserD
   const recs: Recommendation[] = [];
   const posture = user.posture ?? {};
 
-  if (config.AUTH_MODE === 'firebase' && !user.mfaEnabled) {
+  if (!user.mfaEnabled) {
     recs.push({ id: 'enable_mfa', title: 'Turn on two-step sign-in', reason: 'Anyone who learns your password can sign in from anywhere.', impact: 20, action: 'account/mfa' });
   }
   if (user.keyBundle && !posture.recoveryKeyConfirmed) {

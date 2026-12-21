@@ -1,7 +1,7 @@
 // Runs the cloud client against a real local API (`npm run dev:local` in server/).
 // Skipped unless SECAPPER_TEST_API_URL is set, e.g. http://localhost:8091.
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import { CloudError, MemorySessionStore, RealtimeConnection, SecapperClient, checkName } from '../src/index';
 
@@ -11,6 +11,23 @@ const PASSPHRASE = 'correct horse battery staple';
 
 function newClient(name = 'Test phone', store = new MemorySessionStore()) {
   return new SecapperClient({ settings: { apiUrl }, store, deviceName: name, platform: 'android', appVersion: '2.0.0-test' });
+}
+
+/** RFC 6238 code, as an authenticator app would show it. */
+function totp(base32: string, at = Date.now()) {
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0, value = 0;
+  const key: number[] = [];
+  for (const ch of base32) {
+    value = (value << 5) | A.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) { key.push((value >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at / 30000)));
+  const h = createHmac('sha1', Buffer.from(key)).update(counter).digest();
+  const o = h[h.length - 1]! & 15;
+  return ((h.readUInt32BE(o) & 0x7fffffff) % 1e6).toString().padStart(6, '0');
 }
 
 async function blobText(b: Blob) {
@@ -205,7 +222,8 @@ describe('activity, alerts and insights', () => {
     await pc.reportPosture({ recoveryKeyConfirmed: true });
     await pc.changePassphrase('shortpass1', 'four random words together');
     sec = await pc.securityInsights();
-    assert.equal(sec.score, 100);
+    assert.equal(sec.score, 80, 'only two-step sign-in is left');
+    assert.deepEqual(sec.recommendations.map((r) => r.id), ['enable_mfa']);
 
     // "This wasn't me" on the phone's sign-in signs the phone out.
     const alert = (await pc.alerts('open')).find((x) => x.kind === 'new_device')!;
@@ -225,5 +243,160 @@ describe('activity, alerts and insights', () => {
     await pc.setAiFeatures({ storageReport: false });
     await assert.rejects(pc.storageInsights(), (e: CloudError) => e.code === 'feature_disabled');
     rt.stop();
+  });
+
+  it('two-step sign-in: turn on, sign in with a code, turn off with password and code', live, async () => {
+    const pc = newClient('Test PC');
+    const email = `mfa${randomUUID().replace(/-/g, '')}@example.test`;
+    await pc.signUp(email, 'password123');
+    assert.equal((await pc.account()).mfaEnabled, false);
+
+    const e = await pc.startMfaEnrollment();
+    assert.match(e.secretKey, /^[A-Z2-7]{32}$/);
+    assert.ok(e.otpauthUrl.startsWith('otpauth://totp/Secapper:'));
+    await assert.rejects(pc.finishMfaEnrollment('000000'), (err: CloudError) => err.code === 'invalid_code');
+    await pc.finishMfaEnrollment(totp(e.secretKey));
+    assert.equal((await pc.account()).mfaEnabled, true);
+
+    const phone = newClient();
+    const r = await phone.signIn(email, 'password123');
+    assert.deepEqual(r, { signedIn: false, needsEmailVerification: false, vaultSetUp: false, mfaRequired: true });
+    assert.equal(phone.isSignedIn, false);
+    await assert.rejects(phone.completeMfaSignIn('12'), (err: CloudError) => err.code === 'invalid_code');
+    const done = await phone.completeMfaSignIn(totp(e.secretKey));
+    assert.equal(done.signedIn, true);
+    assert.equal((await phone.account()).email, email);
+
+    await phone.disableMfa('password123', totp(e.secretKey));
+    assert.equal((await phone.account()).mfaEnabled, false);
+    const again = await newClient().signIn(email, 'password123');
+    assert.equal(again.signedIn, true);
+  });
+});
+
+describe('locked folders', () => {
+  it('lock, open, close, wrong passwords, recover, new recovery key, remove the lock', live, async () => {
+    const phone = newClient();
+    await phone.signUp(`lock${randomUUID().replace(/-/g, '')}@example.test`, 'password123');
+    const recovery = await phone.setUpVault(PASSPHRASE);
+
+    const taxes = await phone.createFolder(null, 'Taxes');
+    const inner = await phone.createFolder(taxes.itemId, '2026');
+    const doc = await phone.upload(new Blob(['return 2026']), inner.itemId, 'Return.pdf');
+
+    const locked = await phone.lockFolder(taxes.itemId, 'folder pass 1');
+    assert.ok(locked.locked);
+    assert.equal(locked.name, 'Taxes', 'the locked folder keeps its own name visible');
+    assert.ok(phone.isFolderOpen(taxes.itemId), 'the folder stays open after locking');
+
+    // Adding inside an open locked folder uses the folder key.
+    const added = await phone.upload(new Blob(['receipt']), taxes.itemId, 'Receipt.jpg');
+    assert.equal(added.lockId, taxes.itemId);
+    assert.equal(added.name, 'Receipt.jpg');
+
+    // Closed: names hidden, nothing opens, nothing can be added.
+    phone.closeFolder(taxes.itemId);
+    const sealed = await phone.list(taxes.itemId);
+    assert.ok(sealed.every((i) => i.sealed && i.name === 'Locked'));
+    await assert.rejects(phone.download(doc.itemId), (e: CloudError) => e.code === 'folder_locked');
+    await assert.rejects(phone.createFolder(taxes.itemId, 'x'), (e: CloudError) => e.code === 'folder_locked');
+
+    // A second device opens it with the password.
+    const pc = newClient('Test PC');
+    await pc.signIn((await phone.account()).email!, 'password123');
+    await pc.unlock(PASSPHRASE);
+    await assert.rejects(pc.openFolder(taxes.itemId, 'wrong'), (e: CloudError) => e.code === 'wrong_folder_password');
+    await pc.openFolder(taxes.itemId, 'folder pass 1');
+    assert.equal(await blobText(await pc.download(doc.itemId)), 'return 2026');
+    assert.deepEqual((await pc.list(taxes.itemId)).map((i) => i.name), ['2026', 'Receipt.jpg']);
+
+    // No moves across the lock.
+    await assert.rejects(pc.move(doc.itemId, null), (e: CloudError) => e.code === 'lock_boundary');
+
+    // Waits grow after 5 wrong passwords.
+    for (let i = 0; i < 5; i++) {
+      await assert.rejects(phone.openFolder(taxes.itemId, `bad ${i}`), (e: CloudError) => e.code === 'wrong_folder_password');
+    }
+    await assert.rejects(phone.openFolder(taxes.itemId, 'folder pass 1'), (e: CloudError) => e.code === 'too_many_attempts');
+
+    // Forgotten folder password: the recovery key opens it and sets a new one.
+    await phone.recoverFolder(taxes.itemId, recovery, 'folder pass 2');
+    assert.equal(await blobText(await phone.download(added.itemId)), 'receipt');
+    pc.closeFolder(taxes.itemId);
+    await assert.rejects(pc.openFolder(taxes.itemId, 'folder pass 1'), (e: CloudError) => e.code === 'wrong_folder_password');
+    await pc.openFolder(taxes.itemId, 'folder pass 2');
+
+    // Change of password.
+    await phone.changeFolderPassword(taxes.itemId, 'folder pass 3');
+    phone.closeFolder(taxes.itemId);
+    await phone.openFolder(taxes.itemId, 'folder pass 3');
+
+    // New recovery key: needs every locked folder open, then the old key stops working.
+    phone.closeFolder(taxes.itemId);
+    await assert.rejects(phone.replaceRecoveryKey(), (e: CloudError) => e.code === 'folders_closed');
+    await phone.openFolder(taxes.itemId, 'folder pass 3');
+    const recovery2 = await phone.replaceRecoveryKey();
+    assert.notEqual(recovery2, recovery);
+    await assert.rejects(phone.recoverFolder(taxes.itemId, recovery, 'folder pass 4'), (e: CloudError) => e.code === 'wrong_recovery_key');
+    await phone.recoverFolder(taxes.itemId, recovery2, 'folder pass 4');
+    phone.lock();
+    await phone.recover(recovery2, 'another new passphrase');
+
+    // Locking the vault closes the folder; removing the lock returns everything to the vault keys.
+    await phone.openFolder(taxes.itemId, 'folder pass 4');
+    const plain = await phone.removeFolderLock(taxes.itemId);
+    assert.ok(!plain.locked);
+    assert.ok(!phone.isFolderOpen(taxes.itemId));
+    const back = await phone.list(inner.itemId);
+    assert.deepEqual(back.map((i) => [i.name, i.lockId, i.sealed]), [['Return.pdf', null, false]]);
+    assert.equal(await blobText(await phone.download(doc.itemId)), 'return 2026');
+  });
+});
+
+describe('account', () => {
+  it('deletes the account after a fresh sign-in; its devices are signed out', live, async () => {
+    const phone = newClient();
+    const email = `del${randomUUID().replace(/-/g, '')}@example.test`;
+    await phone.signUp(email, 'password123');
+    await phone.setUpVault(PASSPHRASE);
+    const pc = newClient('Test PC');
+    await pc.signIn(email, 'password123');
+    let signedOut = false;
+    phone.on('signedOut', () => (signedOut = true));
+    await phone.deleteAccount({ password: 'password123' });
+    assert.ok(signedOut);
+    assert.ok(!phone.isSignedIn);
+    await assert.rejects(pc.account(), (e: CloudError) => e.code === 'account_deleted');
+  });
+});
+
+describe('transfers (FR-FIL-06)', () => {
+  it('a lost connection is retried piece by piece, and transfers can be paused and resumed', live, async () => {
+    SecapperClient.retryDelaysMs = [50, 50, 50];
+    let failNextPut = 1;
+    const flaky: typeof fetch = async (input, init) => {
+      if (init?.method === 'PUT' && String(input).includes('blob') && failNextPut-- > 0) throw new TypeError('network down');
+      return fetch(input, init);
+    };
+    const phone = new SecapperClient({ settings: { apiUrl }, store: new MemorySessionStore(), deviceName: 'Flaky phone', platform: 'android', appVersion: '2.0.0-test', fetch: flaky });
+    await phone.signUp(`tx${randomUUID().replace(/-/g, '')}@example.test`, 'password123');
+    await phone.setUpVault(PASSPHRASE);
+    const data = new Uint8Array(9 * 1024 * 1024).map((_, i) => i % 251); // 3 pieces
+
+    const done: number[] = [];
+    let pausedEvents = 0;
+    phone.on('transfersPaused', () => pausedEvents++);
+    phone.pauseTransfers();
+    const upload = phone.upload(new Blob([data]), null, 'Big.bin', (p) => done.push(p.chunksDone));
+    await new Promise((r) => setTimeout(r, 400));
+    assert.deepEqual(done, [], 'nothing moves while paused');
+    phone.resumeTransfers();
+    const item = await upload;
+    assert.deepEqual(done, [1, 2, 3]);
+    assert.equal(pausedEvents, 1);
+    assert.ok(failNextPut < 0, 'the failed piece was retried');
+    const back = new Uint8Array(await (await phone.download(item.itemId)).arrayBuffer());
+    assert.equal(back.length, data.length);
+    assert.ok(back.every((b, i) => b === data[i]));
   });
 });

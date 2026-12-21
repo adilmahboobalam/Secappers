@@ -1,6 +1,6 @@
 {
   "name": "secapper-ui",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@secapper/organiser": "file:packages/organiser",
     "lucide-vue-next": "^0.475.0",
     "pinia": "^2.3.1",
     "vue": "^3.5.13",

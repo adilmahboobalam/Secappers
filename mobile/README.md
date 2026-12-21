@@ -8,7 +8,8 @@ built in Android Studio.
 |---|---|
 | Screens (Vue 3 + Tailwind, desktop colours) | `src/` |
 | Encryption, shared with the desktop format | [`packages/crypto`](../packages/crypto) |
-| Cloud client: sign-in, keys, files, versions, realtime | [`packages/cloud`](../packages/cloud) |
+| Cloud client: sign-in, keys, files, versions, realtime, activity and insights | [`packages/cloud`](../packages/cloud) |
+| File organiser model | [`packages/organiser`](../packages/organiser) |
 | Android Studio project | `android/` |
 
 ## What it does
@@ -28,6 +29,14 @@ built in Android Studio.
   minutes); screenshots and screen recording are blocked; the app is blank in the recent-apps list;
   app data is excluded from Android backups. **Panic Lock** your PC from the phone (Settings, Your
   devices), and a Panic Lock sent to the phone locks it and turns fingerprint unlock off.
+- Tabs: Vault, Activity, Insights, Settings. Offline files and Trash open from Settings.
+- Activity: everything that happened on the account, from every device, with a filter and CSV
+  export. Security alerts (unusual activity, a new device, ransomware stopped on the PC) appear at
+  the top and as a message at once; "This wasn't me" signs that device out. When the account looks
+  at risk, the phone locks and asks for the passphrase (fingerprint unlock turns off).
+- Insights: security score with advice, storage report (duplicates, largest, unused files, when
+  space runs out), and the file organiser, which reads names on the phone and suggests folders;
+  nothing moves until you accept. Each smart feature can be turned off.
 
 ## Run it in a browser (quickest)
 

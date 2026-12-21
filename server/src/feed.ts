@@ -95,3 +95,14 @@ export async function collectSubtree(db: Database, userId: string, rootId: strin
   }
   return all;
 }
+
+/**
+ * The locked folder whose key encrypts items placed in `parentId` (spec 6.1), or null for the
+ * vault keys. A locked folder's own name uses its parent's keys; everything inside uses its key.
+ */
+export async function lockContext(db: Database, userId: string, parentId: string | null, session?: ClientSession) {
+  if (parentId === null) return null;
+  const parent = await db.col.items.findOne({ _id: parentId, userId }, { session, projection: { lock: 1, lockId: 1 } });
+  if (!parent) return null;
+  return parent.lock ? parent._id : parent.lockId;
+}

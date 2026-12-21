@@ -227,6 +227,95 @@ public sealed class SyncTests : IAsyncLifetime
     }
 
     [LiveServerFact]
+    public async Task LockedFolder_IsNotKeptOnThePcs_AndComesBackWhenUnlocked()
+    {
+        var (a, b) = await TwoPcsAsync();
+        a.Write("Taxes/Return.txt", "return");
+        a.Write("Taxes/2026/Receipt.txt", "receipt");
+        a.Write("Open.txt", "open");
+        await a.SyncAsync();
+        await b.SyncAsync();
+        Assert.Equal(["Open.txt", "Taxes/2026/Receipt.txt", "Taxes/Return.txt"], b.Files());
+
+        // B edits a file just before A locks the folder: the edit stays on B, not uploaded.
+        b.Write("Taxes/Return.txt", "edited on B");
+        string taxes = (await a.Cloud.ListAsync(null)).Single(i => i.Name == "Taxes").ItemId;
+        await a.Cloud.LockFolderAsync(taxes, "folder pass 1");
+        await a.SyncAsync();
+        await b.SyncAsync();
+        Assert.Equal(["Open.txt"], a.Files());
+        Assert.True(Directory.Exists(a.PathOf("Taxes")), "the locked folder stays as an empty folder");
+        Assert.Equal(["Open.txt", "Taxes/Return.txt"], b.Files());
+        Assert.Equal("edited on B", b.Read("Taxes/Return.txt"));
+        NoProblems(a);
+        NoProblems(b);
+
+        // Nothing new appears inside while it is locked, from either side.
+        a.Write("Taxes/New.txt", "new");
+        await a.SyncAsync();
+        await b.SyncAsync();
+        Assert.False(b.Has("Taxes/New.txt"));
+
+        await a.Cloud.OpenFolderAsync(taxes, "folder pass 1");
+        await a.Cloud.RemoveFolderLockAsync(taxes);
+        await a.SyncAsync();
+        await b.SyncAsync();
+        Assert.Equal("receipt", b.Read("Taxes/2026/Receipt.txt"));
+        Assert.Equal("receipt", a.Read("Taxes/2026/Receipt.txt"));
+    }
+
+    [LiveServerFact]
+    public async Task AfterAnAttack_RestorePutsBackTheFilesFromBeforeIt()
+    {
+        var (a, b) = await TwoPcsAsync();
+        a.Write("Report.docx", "good report");
+        a.Write("Photos/Holiday.jpg", "good photo");
+        a.Write("Notes.txt", "good notes");
+        a.Write("Untouched.txt", "untouched");
+        await a.SyncAsync();
+        await b.SyncAsync();
+        await Task.Delay(1500);
+        var since = DateTimeOffset.UtcNow;
+        await Task.Delay(1500);
+
+        // The attack: one damaged file reaches the cloud before the alert pauses sync.
+        File.WriteAllBytes(a.PathOf("Report.docx"), System.Security.Cryptography.RandomNumberGenerator.GetBytes(500));
+        await a.SyncAsync();
+        a.Engine.Pause("Ransomware protection saw suspicious activity.");
+        File.WriteAllBytes(a.PathOf("Photos/Holiday.jpg"), System.Security.Cryptography.RandomNumberGenerator.GetBytes(500));
+        File.Move(a.PathOf("Notes.txt"), a.PathOf("Notes.txt.x7f2a"));
+        a.Write("HOW_TO_DECRYPT.txt", "pay us");
+        File.SetLastWriteTimeUtc(a.PathOf("HOW_TO_DECRYPT.txt"), DateTime.UtcNow);
+        await b.SyncAsync();
+        Assert.NotEqual("good report", b.Read("Report.docx")); // the damage that got through
+
+        var plan = await a.Engine.PlanRestoreAsync(since);
+        Assert.Equal(["Notes.txt", "Photos/Holiday.jpg", "Report.docx"],
+            plan.Items.Where(i => i.Action == "restore").Select(i => i.RelativePath).Order().ToArray());
+        Assert.Equal(["HOW_TO_DECRYPT.txt", "Notes.txt.x7f2a"],
+            plan.Items.Where(i => i.Action == "remove").Select(i => i.RelativePath).Order().ToArray());
+        Assert.Empty(plan.Unavailable);
+
+        var result = await a.Engine.RestoreAsync(plan);
+        Assert.Empty(result.Problems);
+        Assert.Equal(3, result.Restored);
+        Assert.Equal(2, result.Removed);
+        Assert.False(a.Engine.Status.Paused, "sync resumes after the restore");
+        await a.SyncAsync();
+        await b.SyncAsync();
+        string[] expected = ["Notes.txt", "Photos/Holiday.jpg", "Report.docx", "Untouched.txt"];
+        Assert.Equal(expected, a.Files());
+        Assert.Equal(expected, b.Files());
+        Assert.Equal("good report", a.Read("Report.docx"));
+        Assert.Equal("good report", b.Read("Report.docx"));
+        Assert.Equal("good photo", a.Read("Photos/Holiday.jpg"));
+        Assert.Equal("good notes", a.Read("Notes.txt"));
+        Assert.Contains("HOW_TO_DECRYPT.txt", a.Trash.Removed);
+        NoProblems(a);
+        NoProblems(b);
+    }
+
+    [LiveServerFact]
     public async Task OfflinePc_CatchesUpWithEverythingWhenItComesBack()
     {
         var (a, b) = await TwoPcsAsync();

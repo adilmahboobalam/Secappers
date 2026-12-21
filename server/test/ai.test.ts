@@ -115,19 +115,19 @@ describe('insights', () => {
     const c = await signedUpClient(server);
     let s = await c.call('GET', '/v1/insights/security');
     assert.equal(s.status, 200);
-    assert.deepEqual(s.body.recommendations.map((r: any) => r.id), ['save_recovery_key']);
-    assert.equal(s.body.score, 80);
+    assert.deepEqual(s.body.recommendations.map((r: any) => r.id), ['enable_mfa', 'save_recovery_key']);
+    assert.equal(s.body.score, 60);
 
     await c.call('PATCH', '/v1/account', { posture: { recoveryKeyConfirmed: true, passphraseStrength: 'weak' } });
     await c.call('PATCH', '/v1/devices/me', { ransomwareProtection: false, sensitiveUnlocked: 3 });
     s = await c.call('GET', '/v1/insights/security');
-    assert.deepEqual(s.body.recommendations.map((r: any) => r.id), ['strengthen_passphrase', 'enable_ransomware_protection', 'lock_sensitive_files']);
-    assert.equal(s.body.score, 60);
+    assert.deepEqual(s.body.recommendations.map((r: any) => r.id), ['enable_mfa', 'strengthen_passphrase', 'enable_ransomware_protection', 'lock_sensitive_files']);
+    assert.equal(s.body.score, 40);
 
     assert.equal((await c.call('POST', '/v1/insights/recommendations/lock_sensitive_files/dismiss')).status, 204);
     s = await c.call('GET', '/v1/insights/security');
     assert.equal(s.body.hiddenCount, 1);
-    assert.equal(s.body.score, 60, 'hiding does not raise the score');
+    assert.equal(s.body.score, 40, 'hiding does not raise the score');
   });
 
   test('storage report: duplicates by content hash, largest, forecast', async () => {

@@ -114,6 +114,56 @@ public class UpdateAndSecurityTests : IDisposable
         Assert.Contains("Checksum mismatch", error);
     }
 
+    /// <summary>FR-DSK-02: a manifest signed by the release tool is accepted; any change to it is refused.</summary>
+    [Fact]
+    public async Task SignedManifest_IsAccepted_AndAChangedOrUnsignedOneIsRefused()
+    {
+        string tool = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../tools/release/update-signing.mjs"));
+        Assert.True(File.Exists(tool), tool);
+        string keyDir = Path.Combine(_tempDir, "key");
+        string pub = RunNode(tool, "keygen", keyDir).Trim().Split('\n').Last().Trim();
+
+        string installer = Path.Combine(_tempDir, "SecapperSetup_2.0.0.exe");
+        File.WriteAllBytes(installer, Encoding.UTF8.GetBytes("installer bytes"));
+        string manifestPath = Path.Combine(_tempDir, "signed.json");
+        File.WriteAllText(manifestPath, "{ \"version\": \"2.0.0\", \"releaseDate\": \"2027-05-01\", \"downloadUrl\": \"" + new Uri(installer).AbsoluteUri + "\", \"releaseNotes\": \"Secapper 2.0\\nLocked folders\", \"mandatory\": false, \"minSupportedVersion\": \"1.0.0\" }");
+        RunNode(tool, "sign", manifestPath, Path.Combine(keyDir, "update-signing-private.pem"), installer);
+
+        var db = new SqliteDatabaseService(_dbPath);
+        await db.InitializeAsync();
+        await db.SetSettingAsync("UpdateManifestUrl", new Uri(manifestPath).AbsoluteUri);
+        var updater = new UpdateService(db, "1.1.0", pub);
+        var ok = await updater.CheckForUpdatesAsync(isManualCheck: true);
+        Assert.True(ok.IsUpdateAvailable, ok.ErrorMessage);
+        Assert.True(updater.VerifyUpdatePackage(installer, ok.Update!, out var err), err);
+
+        // Pointing the download elsewhere breaks the signature.
+        string json = File.ReadAllText(manifestPath);
+        File.WriteAllText(manifestPath, json.Replace("SecapperSetup_2.0.0.exe", "Evil.exe"));
+        var changed = await updater.CheckForUpdatesAsync(isManualCheck: true);
+        Assert.False(changed.IsUpdateAvailable);
+        Assert.Contains("not signed", changed.ErrorMessage);
+
+        // So does removing the signature, while a build without a key still reads it (development).
+        var doc = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+        doc.Remove("signature");
+        File.WriteAllText(manifestPath, doc.ToJsonString());
+        Assert.False((await updater.CheckForUpdatesAsync(isManualCheck: true)).IsUpdateAvailable);
+        Assert.True((await new UpdateService(db, "1.1.0", "").CheckForUpdatesAsync(isManualCheck: true)).IsUpdateAvailable);
+    }
+
+    private static string RunNode(params string[] args)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        string output = p.StandardOutput.ReadToEnd();
+        string error = p.StandardError.ReadToEnd();
+        p.WaitForExit();
+        Assert.True(p.ExitCode == 0, error);
+        return output.Replace("\r", "");
+    }
+
     [Fact]
     public async Task CheckForUpdates_ResolvesLocalManifestAndDetectsNewVersion()
     {

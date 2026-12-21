@@ -33,6 +33,10 @@ const schema = z
 
     DEFAULT_QUOTA_BYTES: z.coerce.number().int().positive().default(1024 * 1024 * 1024),
     RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(60),
+    /** Key, unlock and sign-in endpoints get a smaller budget (NFR-SEC-04). */
+    AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(10),
+    /** Requests that fail sign-in, per IP address and minute, before the address is refused. */
+    FAILED_AUTH_PER_MINUTE: z.coerce.number().int().positive().default(30),
     CORS_ORIGINS: z.string().default(''),
     TRUST_PROXY: bool,
 

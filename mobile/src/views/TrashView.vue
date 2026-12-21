@@ -3,7 +3,7 @@ import { onMounted, ref, watch } from 'vue';
 import { Loader2, RotateCcw, Trash2 } from 'lucide-vue-next';
 import ItemIcon from '../components/ItemIcon.vue';
 import { formatDate } from '../lib/platform';
-import { attempt, cloud, state, toast, type VaultItem } from '../store';
+import { attempt, cloud, state, succeeded, toast, type VaultItem } from '../store';
 
 const items = ref<VaultItem[]>([]);
 const loading = ref(true);
@@ -20,7 +20,7 @@ function daysLeft(item: VaultItem) {
 }
 
 async function restore(item: VaultItem) {
-  if ((await attempt(() => cloud().restore(item.itemId))) !== undefined) {
+  if (await succeeded(() => cloud().restore(item.itemId))) {
     toast(`${item.name} is back in your vault.`, 'success');
     await load();
   }
@@ -28,7 +28,7 @@ async function restore(item: VaultItem) {
 
 async function destroy(item: VaultItem) {
   if (!confirm(`Delete ${item.name} for good? It cannot be recovered, on any device.`)) return;
-  if ((await attempt(() => cloud().deleteForever(item.itemId))) !== undefined) await load();
+  if (await succeeded(() => cloud().deleteForever(item.itemId))) await load();
 }
 
 watch(() => state.changeCount, load);

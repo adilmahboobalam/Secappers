@@ -40,3 +40,14 @@ $RECYCLE.BIN/
 *.exe
 *.pdb
 *.log
+
+# Update signing key (tools/release/update-signing.mjs keygen)
+*.pem
+
+# Local settings and keys (docs/release/RELEASE.md)
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+google-services.json

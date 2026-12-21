@@ -11,4 +11,6 @@ interface ImportMetaEnv {
   readonly VITE_SECAPPER_API_URL?: string;
   /** Firebase Web API key; without it the server's development sign-in is used. */
   readonly VITE_FIREBASE_API_KEY?: string;
+  /** Firebase project's Web OAuth client ID: turns on Sign in with Google (with the native plugin). */
+  readonly VITE_GOOGLE_WEB_CLIENT_ID?: string;
 }

@@ -24,7 +24,7 @@ public sealed partial class CloudService
     /// <summary>Changes after <paramref name="since"/>. Throws code <c>feed_expired</c> if this PC is too far behind.</summary>
     public async Task<ChangePage> GetChangesAsync(long since, CancellationToken ct = default)
     {
-        var keys = RequireUnlocked();
+        RequireUnlocked();
         var page = (await CallAsync(HttpMethod.Get, $"/v1/changes?since={since}&limit=500", ct: ct))!.Value;
         var changes = new List<VaultChange>();
         foreach (var c in page.GetProperty("changes").EnumerateArray())
@@ -35,7 +35,7 @@ public sealed partial class CloudService
                 c.GetProperty("op").GetString()!,
                 c.TryGetProperty("deviceId", out var d) ? d.GetString() : null,
                 c.GetProperty("at").GetDateTimeOffset(),
-                c.TryGetProperty("item", out var i) ? ToItem(i, keys) : null));
+                c.TryGetProperty("item", out var i) ? ItemFrom(i) : null));
         }
         return new ChangePage(changes, page.GetProperty("latestSeq").GetInt64(), page.GetProperty("hasMore").GetBoolean());
     }
@@ -68,7 +68,7 @@ public sealed partial class CloudService
             foreach (var child in children)
             {
                 all.Add(child);
-                if (child.Type == "folder") folders.Enqueue(child.ItemId);
+                if (child.Type == "folder" && !child.Locked) folders.Enqueue(child.ItemId); // locked contents are not synced
             }
         }
         return new VaultSnapshot(seq, all);
@@ -77,26 +77,27 @@ public sealed partial class CloudService
     /// <summary>Creates a folder with a given ID (the sync engine records the ID before the call).</summary>
     public async Task<VaultItem> CreateFolderAsync(string itemId, string? parentId, string name, CancellationToken ct = default)
     {
-        var keys = RequireUnlocked();
+        RequireUnlocked();
+        var keys = KeysFor(await ContextOfAsync(parentId, ct));
         var json = await CallAsync(HttpMethod.Post, "/v1/items/folders",
             new { itemId, parentId, encName = FileCrypto.EncryptName(keys.MetadataKey, itemId, CheckName(name)) }, ct: ct);
-        return ToItem(json!.Value, keys);
+        return ItemFrom(json!.Value);
     }
 
     /// <summary>Moves an item to another folder (null = vault root) and optionally renames it.</summary>
     public async Task<VaultItem> MoveAsync(string itemId, string? newParentId, string? newName = null, CancellationToken ct = default)
     {
-        var keys = RequireUnlocked();
+        RequireUnlocked();
         var body = new Dictionary<string, object?> { ["parentId"] = newParentId };
-        if (newName is not null) body["encName"] = FileCrypto.EncryptName(keys.MetadataKey, itemId, CheckName(newName));
+        if (newName is not null) body["encName"] = FileCrypto.EncryptName(KeysFor(await LockIdOfAsync(itemId, ct)).MetadataKey, itemId, CheckName(newName));
         var json = await CallAsync(HttpMethod.Patch, $"/v1/items/{itemId}", body, ct: ct);
-        return ToItem(json!.Value, keys);
+        return ItemFrom(json!.Value);
     }
 
     public async Task<VaultItem> GetItemAsync(string itemId, CancellationToken ct = default)
     {
-        var keys = RequireUnlocked();
-        return ToItem((await CallAsync(HttpMethod.Get, $"/v1/items/{itemId}", ct: ct))!.Value, keys);
+        RequireUnlocked();
+        return ItemFrom((await CallAsync(HttpMethod.Get, $"/v1/items/{itemId}", ct: ct))!.Value);
     }
 
     // ---- Version history (FR-SYNC-06, FR-SYNC-07) ----------------------------------
@@ -118,7 +119,8 @@ public sealed partial class CloudService
     /// <summary>Makes an old version the current one again, as a new version. Nothing is uploaded again.</summary>
     public async Task<string> RestoreVersionAsync(string itemId, string versionId, CancellationToken ct = default)
     {
-        var keys = RequireUnlocked();
+        RequireUnlocked();
+        var keys = KeysFor(await LockIdOfAsync(itemId, ct));
         var page = (await CallAsync(HttpMethod.Get, $"/v1/items/{itemId}/versions", ct: ct))!.Value;
         var old = page.GetProperty("data").EnumerateArray()
             .FirstOrDefault(v => v.GetProperty("versionId").GetString() == versionId);
@@ -165,7 +167,8 @@ public sealed partial class CloudService
     public Task<string> GetIdTokenAsync(CancellationToken ct = default) => IdTokenAsync(ct);
 }
 
-public sealed record DeviceInfo(string DeviceId, string Name, string Platform, bool Current, DateTimeOffset LastSeenAt, long LastSyncSeq, bool SyncPaused);
+public sealed record DeviceInfo(string DeviceId, string Name, string Platform, bool Current, DateTimeOffset LastSeenAt, long LastSyncSeq, bool SyncPaused,
+    string? AppVersion = null, string? LastCountry = null, DateTimeOffset? CreatedAt = null);
 
 public sealed partial class CloudService
 {
@@ -181,7 +184,25 @@ public sealed partial class CloudService
                 d.GetProperty("current").GetBoolean(),
                 d.GetProperty("lastSeenAt").GetDateTimeOffset(),
                 d.GetProperty("lastSyncSeq").GetInt64(),
-                d.GetProperty("syncPaused").GetBoolean()))
+                d.GetProperty("syncPaused").GetBoolean(),
+                d.TryGetProperty("appVersion", out var v) ? v.GetString() : null,
+                d.TryGetProperty("lastCountry", out var c) ? c.GetString() : null,
+                d.TryGetProperty("createdAt", out var at) ? at.GetDateTimeOffset() : null))
             .ToList();
     }
+
+    /// <summary>Renames one of the user's devices (FR-DEV-04).</summary>
+    public async Task RenameDeviceAsync(string deviceId, string name, CancellationToken ct = default)
+    {
+        string n = name.Trim();
+        if (n.Length is 0 or > 80) throw new ArgumentException("Use a device name of 1 to 80 characters.");
+        await CallAsync(HttpMethod.Patch, $"/v1/devices/{Uri.EscapeDataString(deviceId)}", new { name = n }, ct: ct);
+    }
+
+    /// <summary>
+    /// Signs a device out remotely (FR-DEV-02). It loses its stored keys the next time it connects
+    /// and must sign in and open the vault again. Signing out this PC itself is SignOutAsync.
+    /// </summary>
+    public async Task SignOutDeviceAsync(string deviceId, CancellationToken ct = default) =>
+        await CallAsync(HttpMethod.Delete, $"/v1/devices/{Uri.EscapeDataString(deviceId)}", ct: ct);
 }

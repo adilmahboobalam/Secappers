@@ -21,6 +21,9 @@ public sealed class RealtimeClient : IAsyncDisposable
     /// <summary>A command for this PC from another device: (commandId, type).</summary>
     public event Action<string, string>? CommandReceived;
 
+    /// <summary>A security alert on the account: (alertId, kind, severity, summary).</summary>
+    public event Action<string, string, string, string>? AlertReceived;
+
     /// <summary>This PC was signed out from another device.</summary>
     public event Action? DeviceSignedOut;
 
@@ -120,11 +123,17 @@ public sealed class RealtimeClient : IAsyncDisposable
             case "command" when deviceId == _cloud.DeviceId:
                 CommandReceived?.Invoke(msg.GetProperty("commandId").GetString()!, msg.GetProperty("command").GetString()!);
                 break;
+            case "alert":
+                AlertReceived?.Invoke(Text(msg, "alertId"), Text(msg, "kind"), Text(msg, "severity"), Text(msg, "summary"));
+                break;
             case "device_revoked" when deviceId == _cloud.DeviceId:
                 return true;
         }
         return false;
     }
+
+    private static string Text(JsonElement msg, string name) =>
+        msg.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
     private void SetConnected(bool connected)
     {

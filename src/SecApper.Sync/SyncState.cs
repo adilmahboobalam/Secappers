@@ -52,6 +52,12 @@ internal sealed class CloudEntry
     public string? DedupHash { get; set; }
     public bool InTrash { get; set; }
 
+    /// <summary>A folder with its own password (FR-LCK-02): kept as an empty folder on the PC.</summary>
+    public bool Locked { get; set; }
+
+    /// <summary>Inside a locked folder: never copied to the PC (spec 6.4).</summary>
+    public bool InLockedFolder { get; set; }
+
     public static CloudEntry From(VaultItem i) => new()
     {
         ParentId = i.ParentId,
@@ -62,6 +68,8 @@ internal sealed class CloudEntry
         Size = i.Size,
         DedupHash = i.DedupHash,
         InTrash = i.DeletedAt is not null,
+        Locked = i.Locked,
+        InLockedFolder = i.LockId is not null,
     };
 }
 

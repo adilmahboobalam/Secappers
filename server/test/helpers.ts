@@ -37,6 +37,8 @@ export async function startServer(env: Record<string, string> = {}): Promise<Tes
     MONGODB_URI: mongo.getUri(),
     MONGODB_DB: 'secapper-test',
     RATE_LIMIT_PER_MINUTE: '10000',
+    AUTH_RATE_LIMIT_PER_MINUTE: '10000',
+    FAILED_AUTH_PER_MINUTE: '10000',
     ...env,
   };
 

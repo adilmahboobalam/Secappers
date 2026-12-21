@@ -1,6 +1,6 @@
 {
   "name": "secapper-server",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Secapper API server: accounts, devices, encrypted vault metadata and sync (docs/api/openapi.yaml).",
   "type": "module",

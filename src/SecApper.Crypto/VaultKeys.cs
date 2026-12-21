@@ -242,3 +242,100 @@ public static class Ecies
         }
     }
 }
+
+/// <summary>What the server stores for a locked folder (spec 6.1).</summary>
+public sealed record FolderLock(
+    [property: JsonPropertyName("kdf")] KdfParamsDto Kdf,
+    [property: JsonPropertyName("wrappedFolderKey")] string WrappedFolderKey,
+    [property: JsonPropertyName("sealedFolderKey")] string SealedFolderKey);
+
+/// <summary>The request for a new recovery key, and the key to show once (FR-VLT-07).</summary>
+public sealed record NewRecoveryKey(
+    string WrappedMasterKeyRecovery, string RecoveryPublicKey, string WrappedRecoveryPrivateKey,
+    IReadOnlyList<(string ItemId, string SealedFolderKey)> SealedFolderKeys, string RecoveryKeyText);
+
+/// <summary>Locked folders (spec 6): a folder key wrapped by its password and sealed to the recovery key.</summary>
+public static class FolderLocks
+{
+    /// <summary>A new folder key, wrapped with the password and sealed to the recovery public key.</summary>
+    public static (FolderLock Lock, byte[] FolderKey) Create(string folderId, string password, string recoveryPublicKey)
+    {
+        byte[] folderKey = RandomNumberGenerator.GetBytes(32);
+        string sealedKey = Base64Url.Encode(Ecies.Seal(Base64Url.Decode(recoveryPublicKey), folderKey, Aad.FolderKeySeal(folderId)));
+        return (Relock(folderId, folderKey, password, sealedKey), folderKey);
+    }
+
+    /// <summary>The same folder key under a new password; the recovery copy stays.</summary>
+    public static FolderLock Relock(string folderId, ReadOnlySpan<byte> folderKey, string password, string sealedFolderKey)
+    {
+        var kdf = KdfParams.NewDefault();
+        byte[] kek = Primitives.DeriveKek(password, kdf);
+        try
+        {
+            return new FolderLock(KdfParamsDto.From(kdf), Base64Url.Encode(Primitives.EnvelopeSeal(kek, folderKey, Aad.FolderKeyWrap(folderId))), sealedFolderKey);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(kek);
+        }
+    }
+
+    /// <summary>Opens with the folder password. Throws <see cref="DecryptException"/> if it is wrong.</summary>
+    public static byte[] Open(string folderId, FolderLock folderLock, string password)
+    {
+        byte[] kek = Primitives.DeriveKek(password, folderLock.Kdf.ToParams());
+        try
+        {
+            return Primitives.EnvelopeOpen(kek, Base64Url.Decode(folderLock.WrappedFolderKey), Aad.FolderKeyWrap(folderId));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(kek);
+        }
+    }
+
+    /// <summary>Opens with the recovery key (forgotten folder password, FR-LCK-05).</summary>
+    public static byte[] OpenWithRecoveryKey(string userId, KeyBundle bundle, string recoveryKeyText, string folderId, FolderLock folderLock)
+    {
+        byte[] rkek = VaultKeys.DeriveRecoveryKek(RecoveryKeyCodec.Parse(recoveryKeyText));
+        byte[]? priv = null;
+        try
+        {
+            priv = Primitives.EnvelopeOpen(rkek, Base64Url.Decode(bundle.WrappedRecoveryPrivateKey), Aad.RecoveryPrivateWrap(userId));
+            return Ecies.Open(priv, Base64Url.Decode(bundle.RecoveryPublicKey), Base64Url.Decode(folderLock.SealedFolderKey), Aad.FolderKeySeal(folderId));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(rkek);
+            if (priv is not null) CryptographicOperations.ZeroMemory(priv);
+        }
+    }
+
+    /// <summary>A new recovery key for an open vault; every locked folder key is sealed to the new public key.</summary>
+    public static NewRecoveryKey ReplaceRecoveryKey(string userId, ReadOnlySpan<byte> masterKey, IEnumerable<(string ItemId, byte[] FolderKey)> folderKeys)
+    {
+        byte[] recoveryKey = RandomNumberGenerator.GetBytes(32);
+        byte[] rkek = VaultKeys.DeriveRecoveryKek(recoveryKey);
+        using var pair = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        var p = pair.ExportParameters(includePrivateParameters: true);
+        byte[] publicRaw = Ecies.PublicRaw(p.Q);
+        try
+        {
+            var sealedKeys = folderKeys
+                .Select(f => (f.ItemId, Base64Url.Encode(Ecies.Seal(publicRaw, f.FolderKey, Aad.FolderKeySeal(f.ItemId)))))
+                .ToList();
+            return new NewRecoveryKey(
+                Base64Url.Encode(Primitives.EnvelopeSeal(rkek, masterKey, Aad.MasterKeyRecoveryWrap(userId))),
+                Base64Url.Encode(publicRaw),
+                Base64Url.Encode(Primitives.EnvelopeSeal(rkek, p.D!, Aad.RecoveryPrivateWrap(userId))),
+                sealedKeys,
+                RecoveryKeyCodec.Format(recoveryKey));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(rkek);
+            CryptographicOperations.ZeroMemory(recoveryKey);
+            CryptographicOperations.ZeroMemory(p.D);
+        }
+    }
+}

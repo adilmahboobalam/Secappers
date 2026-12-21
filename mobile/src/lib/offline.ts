@@ -109,8 +109,12 @@ export async function refreshOffline(
   for (const item of items) {
     const kept = index[item.itemId];
     if (kept && item.type === 'file' && item.currentVersionId && kept.versionId !== item.currentVersionId) {
-      await keepOffline(client, item);
-      updated++;
+      try {
+        await keepOffline(client, item);
+        updated++;
+      } catch {
+        // In a closed locked folder, or gone: the kept copy stays as it is.
+      }
     }
   }
   return updated;

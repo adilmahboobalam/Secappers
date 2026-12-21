@@ -17,7 +17,13 @@ import type {
   SyncStatus,
   SyncFolderInfo,
   FileVersion,
-} from '../types';
+  ActivityEntry,
+  SecurityAlert,
+  SecurityInsights,
+  StorageInsights,
+  AiFeatures,
+  CloudAccount,
+  MfaSetup, CloudDevice, RestorePlan, RestoreResult, SimulationResult } from '../types';
 
 type MessageHandler = (payload: any) => void;
 
@@ -94,6 +100,15 @@ class NativeBridgeService implements SecapperBridge {
     status: () => this.sendNative<CloudStatus>('cloud.status'),
     signUp: (email: string, password: string) => this.sendNative<CloudSignInResult>('cloud.signUp', { email, password }),
     signIn: (email: string, password: string) => this.sendNative<CloudSignInResult>('cloud.signIn', { email, password }),
+    /** Opens Google's sign-in page in the browser and waits for the user (FR-ACC-02). */
+    signInWithGoogle: () => this.sendNative<CloudSignInResult>('cloud.signInWithGoogle', {}, 310000),
+    /** Deletes the account (FR-ACC-06). Without a password, Google is asked again. */
+    deleteAccount: (password: string | null, code?: string) =>
+      this.sendNative<boolean>('cloud.deleteAccount', { password, code: code || null }, 310000),
+    completeMfa: (code: string) => this.sendNative<CloudSignInResult>('cloud.completeMfa', { code }),
+    mfaStart: () => this.sendNative<MfaSetup>('cloud.mfaStart'),
+    mfaFinish: (code: string) => this.sendNative<boolean>('cloud.mfaFinish', { code }),
+    mfaDisable: (password: string, code: string) => this.sendNative<boolean>('cloud.mfaDisable', { password, code }),
     resetPassword: (email: string) => this.sendNative<boolean>('cloud.resetPassword', { email }),
     signOut: () => this.sendNative<boolean>('cloud.signOut'),
     setupVault: (passphrase: string) => this.sendNative<{ recoveryKey: string }>('cloud.setupVault', { passphrase }, 120000),
@@ -106,6 +121,16 @@ class NativeBridgeService implements SecapperBridge {
     list: (parentId: string | null, trashed = false) => this.sendNative<VaultItem[]>('cloud.list', { parentId, trashed }),
     createFolder: (parentId: string | null, name: string) => this.sendNative<VaultItem>('cloud.createFolder', { parentId, name }),
     rename: (itemId: string, name: string) => this.sendNative<VaultItem>('cloud.rename', { itemId, name }),
+    lockFolder: (itemId: string, password: string) => this.sendNative<VaultItem>('cloud.lockFolder', { itemId, password }, 0),
+    openLockedFolder: (itemId: string, password: string) => this.sendNative<boolean>('cloud.openFolder', { itemId, password }, 120000),
+    closeLockedFolder: (itemId: string) => this.sendNative<boolean>('cloud.closeFolder', { itemId }),
+    recoverFolder: (itemId: string, recoveryKey: string, newPassword: string) =>
+      this.sendNative<boolean>('cloud.recoverFolder', { itemId, recoveryKey, newPassword }, 120000),
+    changeFolderPassword: (itemId: string, newPassword: string) =>
+      this.sendNative<boolean>('cloud.changeFolderPassword', { itemId, newPassword }, 120000),
+    removeFolderLock: (itemId: string) => this.sendNative<VaultItem>('cloud.removeFolderLock', { itemId }, 0),
+    folderOpen: (itemId: string) => this.sendNative<boolean>('cloud.folderOpen', { itemId }),
+    newRecoveryKey: () => this.sendNative<string>('cloud.newRecoveryKey', {}, 120000),
     trash: (itemId: string) => this.sendNative<boolean>('cloud.trash', { itemId }),
     restore: (itemId: string) => this.sendNative<boolean>('cloud.restore', { itemId }),
     deleteForever: (itemId: string) => this.sendNative<boolean>('cloud.deleteForever', { itemId }),
@@ -126,6 +151,38 @@ class NativeBridgeService implements SecapperBridge {
     versions: (itemId: string) => this.sendNative<FileVersion[]>('cloud.versions', { itemId }),
     restoreVersion: (itemId: string, versionId: string) =>
       this.sendNative<boolean>('cloud.restoreVersion', { itemId, versionId }),
+    move: (itemId: string, parentId: string | null) => this.sendNative<VaultItem>('cloud.move', { itemId, parentId }),
+    /** Signed-in devices (FR-DEV-01). */
+    devices: () => this.sendNative<CloudDevice[]>('cloud.devices'),
+    renameDevice: (deviceId: string, name: string) => this.sendNative<boolean>('cloud.renameDevice', { deviceId, name }),
+    /** Signs another device out; it deletes its keys when it next connects (FR-DEV-02). */
+    signOutDevice: (deviceId: string) => this.sendNative<boolean>('cloud.signOutDevice', { deviceId }),
+    /** Holds every running upload and download before its next 4 MB piece (FR-FIL-06). */
+    pauseTransfers: () => this.sendNative<boolean>('cloud.pauseTransfers'),
+    resumeTransfers: () => this.sendNative<boolean>('cloud.resumeTransfers'),
+    transfersPaused: () => this.sendNative<boolean>('cloud.transfersPaused'),
+    /** Minutes without use before the vault locks itself (FR-VLT-08): 1 to 120, default 15. */
+    autoLockMinutes: () => this.sendNative<number>('cloud.autoLockMinutes'),
+    /** Reported by the app shell while the user works, so the vault does not lock under them. */
+    userActive: () => this.sendNative<boolean>('cloud.userActive'),
+    setAutoLockMinutes: (minutes: number) => this.sendNative<number>('cloud.setAutoLockMinutes', { minutes }),
+
+    // Activity, alerts and insights (Phase 6)
+    account: () => this.sendNative<CloudAccount>('cloud.account'),
+    setAiFeatures: (features: Partial<AiFeatures>) => this.sendNative<CloudAccount>('cloud.setAiFeatures', { features }),
+    confirmRecoveryKey: () => this.sendNative<boolean>('cloud.confirmRecoveryKey'),
+    activity: (type?: string, cursor?: string) =>
+      this.sendNative<{ data: ActivityEntry[]; nextCursor: string | null }>('cloud.activity', { type, cursor }),
+    /** Asks where to save the CSV, so there is no time limit. */
+    exportActivity: () => this.sendNative<{ cancelled: boolean; path?: string }>('cloud.exportActivity', {}, 0),
+    alerts: (status?: 'open' | 'confirmed' | 'dismissed') => this.sendNative<{ data: SecurityAlert[] }>('cloud.alerts', { status }),
+    resolveAlert: (alertId: string, status: 'confirmed' | 'dismissed') =>
+      this.sendNative<SecurityAlert>('cloud.resolveAlert', { alertId, status }),
+    securityInsights: () => this.sendNative<SecurityInsights>('cloud.securityInsights'),
+    dismissRecommendation: (id: string) => this.sendNative<boolean>('cloud.dismissRecommendation', { id }),
+    storageInsights: () =>
+      this.sendNative<{ report: StorageInsights; names: Record<string, string> }>('cloud.storageInsights', {}, 120000),
+    reportSensitive: (count: number) => this.sendNative<boolean>('cloud.reportSensitive', { count }),
   };
 
   // --- Folders API ---
@@ -183,6 +240,14 @@ class NativeBridgeService implements SecapperBridge {
     dismissAlert: async (alertId: string): Promise<boolean> => {
       return this.sendNative<boolean>('ransomware.dismissAlert', { alertId });
     },
+
+    /** The last attack that paused sync, if its files are not restored yet (FR-RAN-04). */
+    incident: () => this.sendNative<{ since: string } | null>('ransomware.incident'),
+    clearIncident: (falseAlarm: boolean) => this.sendNative<boolean>('ransomware.clearIncident', { falseAlarm }),
+    restorePlan: (since: string) => this.sendNative<RestorePlan>('cloud.restorePlan', { since }, 0),
+    restore: (since: string) => this.sendNative<RestoreResult>('cloud.restoreAfterAttack', { since }, 0),
+    /** A harmless attack on a test folder (FR-RAN-07). */
+    simulate: () => this.sendNative<SimulationResult>('ransomware.simulate', {}, 60000),
   };
 
   // --- Security Events API ---

@@ -1,10 +1,13 @@
 <script setup lang="ts">
 // Cloud vault (Phase 3): sign in, set up the vault passphrase and recovery key, unlock, and
 // manage encrypted files. Encryption happens in the desktop app before anything is uploaded.
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import PageHeader from '../components/layout/PageHeader.vue';
 import Button from '../components/common/Button.vue';
 import EmptyState from '../components/common/EmptyState.vue';
+import FolderLockDialog, { type FolderLockMode } from '../components/vault/FolderLockDialog.vue';
+import ChangePassphraseDialog from '../components/vault/ChangePassphraseDialog.vue';
+import MoveDialog from '../components/vault/MoveDialog.vue';
 import { nativeBridge } from '../services/nativeBridge';
 import { useToast } from '../composables/useToast';
 import type { CloudStatus, CloudTransferEvent, FileVersion, FolderRecord, SyncFolderInfo, SyncStatus, VaultItem } from '../types';
@@ -33,6 +36,13 @@ import {
   X,
   Wifi,
   WifiOff,
+  LockOpen,
+  Printer,
+  FolderInput,
+  Search,
+  ArrowUp,
+  ArrowDown,
+  Clock,
 } from 'lucide-vue-next';
 
 const toast = useToast();
@@ -43,6 +53,9 @@ const busy = ref(false);
 
 // Sign-in form
 const authMode = ref<'signIn' | 'signUp'>('signIn');
+/** Two-step sign-in: the password was right, the authenticator code comes next (FR-ACC-04). */
+const mfaStep = ref(false);
+const mfaCode = ref('');
 const email = ref('');
 const password = ref('');
 const verifyNotice = ref(false);
@@ -55,6 +68,11 @@ const recoveryKey = ref<string | null>(null);
 const recoverySaved = ref(false);
 const useRecovery = ref(false);
 const recoveryInput = ref('');
+/** Recovery key check (FR-VLT-02): two random groups typed back before continuing. */
+const checkGroups = ref<number[]>([]);
+const checkInputs = ref<string[]>(['', '']);
+const checkError = ref('');
+const showChangePassphrase = ref(false);
 
 // File browser
 const items = ref<VaultItem[]>([]);
@@ -69,6 +87,73 @@ const showBackupMenu = ref(false);
 const versionsFor = ref<VaultItem | null>(null);
 const versions = ref<FileVersion[]>([]);
 const versionsLoading = ref(false);
+
+// Locked folders (FR-LCK-02..06)
+const lockTarget = ref<VaultItem | null>(null);
+const lockMode = ref<FolderLockMode>('lock');
+/** The open locked folder this page is inside, if any. */
+const insideLock = ref<{ id: string; name: string } | null>(null);
+
+// Search, sort and type filter of the current folder (FR-FIL-02), done on this PC.
+type SortKey = 'name' | 'date' | 'size';
+type TypeFilter = 'all' | 'folders' | 'documents' | 'images' | 'videos' | 'audio' | 'archives' | 'other';
+const search = ref('');
+const sortKey = ref<SortKey>('name');
+const sortAsc = ref(true);
+const typeFilter = ref<TypeFilter>('all');
+const typeLabels: Record<TypeFilter, string> = {
+  all: 'All types',
+  folders: 'Folders',
+  documents: 'Documents',
+  images: 'Images',
+  videos: 'Videos',
+  audio: 'Audio',
+  archives: 'Archives',
+  other: 'Other',
+};
+const extensions: Record<Exclude<TypeFilter, 'all' | 'folders' | 'other'>, string[]> = {
+  documents: ['pdf', 'doc', 'docx', 'odt', 'rtf', 'txt', 'md', 'xls', 'xlsx', 'ods', 'csv', 'ppt', 'pptx', 'odp', 'pages', 'numbers', 'key', 'epub'],
+  images: ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'heic', 'heif', 'tif', 'tiff', 'svg', 'ico', 'raw', 'cr2', 'nef', 'dng'],
+  videos: ['mp4', 'm4v', 'mov', 'avi', 'mkv', 'wmv', 'webm', 'flv', '3gp', 'mpg', 'mpeg'],
+  audio: ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'wma', 'aiff', 'mid', 'midi'],
+  archives: ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'iso', 'cab'],
+};
+
+function fileKind(item: VaultItem): TypeFilter {
+  if (item.type === 'folder') return 'folders';
+  const dot = item.name.lastIndexOf('.');
+  const ext = dot > 0 ? item.name.slice(dot + 1).toLowerCase() : '';
+  for (const [kind, list] of Object.entries(extensions)) if (list.includes(ext)) return kind as TypeFilter;
+  return 'other';
+}
+
+const visibleItems = computed(() => {
+  const q = search.value.trim().toLowerCase();
+  const list = items.value.filter(
+    (i) => (!q || (!i.sealed && i.name.toLowerCase().includes(q))) && (typeFilter.value === 'all' || fileKind(i) === typeFilter.value),
+  );
+  const dir = sortAsc.value ? 1 : -1;
+  const byName = (a: VaultItem, b: VaultItem) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  return list.sort((a, b) => {
+    // Folders stay above files.
+    if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+    let d = 0;
+    if (sortKey.value === 'date') d = new Date(a.deletedAt ?? a.updatedAt).getTime() - new Date(b.deletedAt ?? b.updatedAt).getTime();
+    else if (sortKey.value === 'size') d = a.size - b.size;
+    return (d || byName(a, b)) * dir;
+  });
+});
+const filtering = computed(() => !!search.value.trim() || typeFilter.value !== 'all');
+
+// Move to (FR-FIL-04)
+const moveTarget = ref<VaultItem | null>(null);
+
+// Pause transfers (FR-FIL-06)
+const transfersPaused = ref(false);
+
+// Auto-lock (FR-VLT-08)
+const autoLockOptions = [1, 5, 15, 30, 60, 120];
+const autoLock = ref<number | null>(null);
 
 const syncLabels: Record<SyncStatus['state'], string> = {
   idle: 'Up to date',
@@ -120,6 +205,8 @@ async function refreshStatus() {
     if (screen.value === 'files') {
       await loadItems();
       await loadSync();
+      void loadTransfersPaused();
+      void loadAutoLock();
     }
   } catch (err: any) {
     toast.error('Cloud vault unavailable', err?.message ?? String(err));
@@ -140,11 +227,35 @@ async function submitAuth() {
   );
   if (!res) return;
   password.value = '';
+  if (res.mfaRequired) {
+    mfaStep.value = true;
+    return;
+  }
   if (res.needsEmailVerification) {
     verifyNotice.value = true;
     authMode.value = 'signIn';
     return;
   }
+  await refreshStatus();
+}
+
+/** Sign in with Google (FR-ACC-02): the browser opens; a new Google user gets an account. */
+async function googleSignIn() {
+  toast.info('Continue in your browser', 'Sign in with Google there, then come back to Secapper.');
+  const res = await run(() => nativeBridge.cloud.signInWithGoogle(), 'Google sign-in failed');
+  if (!res) return;
+  if (res.mfaRequired) {
+    mfaStep.value = true;
+    return;
+  }
+  await refreshStatus();
+}
+
+async function submitMfa() {
+  const res = await run(() => nativeBridge.cloud.completeMfa(mfaCode.value.trim()), 'Sign-in failed');
+  mfaCode.value = '';
+  if (!res) return;
+  mfaStep.value = false;
   await refreshStatus();
 }
 
@@ -172,8 +283,37 @@ async function setUpVault() {
   recoveryKey.value = res.recoveryKey;
 }
 
+const recoveryGroups = computed(() => recoveryKey.value?.split(/[-\s]+/).filter(Boolean) ?? []);
+
+/** Crockford Base32 reads O as 0 and I or L as 1, so accept either. */
+function normaliseGroup(text: string) {
+  return text.replace(/[\s-]+/g, '').toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1');
+}
+
+watch(recoveryKey, (key) => {
+  checkInputs.value = ['', ''];
+  checkError.value = '';
+  recoverySaved.value = false;
+  const n = key ? recoveryGroups.value.length : 0;
+  if (n < 2) {
+    checkGroups.value = [];
+    return;
+  }
+  const a = Math.floor(Math.random() * n);
+  let b = Math.floor(Math.random() * (n - 1));
+  if (b >= a) b++;
+  checkGroups.value = [Math.min(a, b), Math.max(a, b)];
+});
+
 async function finishSetup() {
+  const wrong = checkGroups.value.some((g, i) => normaliseGroup(checkInputs.value[i] ?? '') !== normaliseGroup(recoveryGroups.value[g] ?? ''));
+  if (wrong) {
+    checkError.value = 'That does not match your recovery key. Check the groups and try again.';
+    return;
+  }
+  checkError.value = '';
   recoveryKey.value = null;
+  void nativeBridge.cloud.confirmRecoveryKey().catch(() => undefined);
   recoverySaved.value = false;
   await refreshStatus();
 }
@@ -182,6 +322,33 @@ async function copyRecoveryKey() {
   if (!recoveryKey.value) return;
   await navigator.clipboard.writeText(recoveryKey.value);
   toast.info('Copied', 'Paste it into your password manager, then clear the clipboard.');
+}
+
+/** Prints only the recovery key, from a hidden frame, not the whole page. */
+function printRecoveryKey() {
+  const key = recoveryKey.value;
+  if (!key) return;
+  const frame = document.createElement('iframe');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = 'position:fixed;width:0;height:0;border:0;right:0;bottom:0';
+  document.body.appendChild(frame);
+  const doc = frame.contentDocument!;
+  const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+  doc.open();
+  doc.write(`<!DOCTYPE html><html><head><title>Secapper recovery key</title><style>
+body{font-family:Segoe UI,Arial,sans-serif;margin:40px;color:#101828}
+h1{font-size:20px;margin:0 0 8px}p{font-size:13px;color:#475467;margin:0 0 16px}
+.key{border:2px dashed #C5202B;padding:16px;font:16px/1.8 Consolas,monospace;letter-spacing:2px;word-break:break-all}
+</style></head><body><h1>Secapper recovery key</h1>
+<p>Account: ${esc(status.value?.email ?? '')}<br>Made on ${esc(new Date().toLocaleString())}</p>
+<div class="key">${esc(key)}</div>
+<p style="margin-top:16px">If you forget your vault passphrase, this key is the only way back into your vault. Keep it somewhere safe and private.</p>
+</body></html>`);
+  doc.close();
+  const win = frame.contentWindow!;
+  win.focus();
+  win.print();
+  window.setTimeout(() => frame.remove(), 1000);
 }
 
 async function unlock() {
@@ -198,6 +365,8 @@ async function unlock() {
 async function lockVault() {
   await run(() => nativeBridge.cloud.lock(), 'Could not lock');
   items.value = [];
+  insideLock.value = null;
+  path.value = [{ id: null, name: 'Vault' }];
   await refreshStatus();
 }
 
@@ -208,20 +377,97 @@ async function loadItems() {
   if (list) items.value = list;
 }
 
-function openFolder(item: VaultItem) {
-  if (item.type !== 'folder' || showTrash.value) return;
+async function openFolder(item: VaultItem) {
+  if (item.type !== 'folder' || showTrash.value || item.sealed) return;
+  if (item.locked && !(await nativeBridge.cloud.folderOpen(item.itemId).catch(() => false))) {
+    // Ask for its password first; the dialog comes back to enterFolder.
+    lockTarget.value = item;
+    lockMode.value = 'open';
+    return;
+  }
+  enterFolder(item);
+}
+
+function enterFolder(item: VaultItem) {
+  if (item.locked) insideLock.value = { id: item.itemId, name: item.name };
+  search.value = '';
   path.value.push({ id: item.itemId, name: item.name });
   loadItems();
 }
 
 function goTo(index: number) {
   path.value = path.value.slice(0, index + 1);
+  search.value = '';
+  if (insideLock.value && !path.value.some((p) => p.id === insideLock.value!.id)) insideLock.value = null;
   showTrash.value = false;
   loadItems();
 }
 
+function askLock(item: VaultItem, mode: FolderLockMode) {
+  lockTarget.value = item;
+  lockMode.value = mode;
+}
+
+async function lockDone(mode: FolderLockMode) {
+  const item = lockTarget.value!;
+  lockTarget.value = null;
+  if (mode === 'lock') {
+    toast.success('Folder locked', `${item.name} now has its own password. Its contents leave the Vault folder on your PCs.`);
+    await loadItems();
+  } else if (mode === 'change') {
+    toast.success('Password changed', `The new password of ${item.name} works on all your devices.`);
+  } else {
+    if (mode === 'recover') toast.success('New folder password set', 'Use it from now on.');
+    if (currentFolderId.value !== item.itemId) enterFolder(item);
+  }
+}
+
+/** Closes the locked folder this page is in and goes back to its parent. */
+async function closeLockedFolder() {
+  const lock = insideLock.value;
+  if (!lock) return;
+  await run(() => nativeBridge.cloud.closeLockedFolder(lock.id), 'Could not close the folder');
+  leaveLockedFolder(lock.id);
+}
+
+function leaveLockedFolder(id: string) {
+  const i = path.value.findIndex((p) => p.id === id);
+  insideLock.value = null;
+  if (i > 0) goTo(i - 1);
+  else void loadItems();
+}
+
+async function removeLock(item: VaultItem) {
+  if (!(await nativeBridge.cloud.folderOpen(item.itemId).catch(() => false))) {
+    toast.info('Open the folder first', 'Enter its password once, then remove the lock.');
+    return askLock(item, 'open');
+  }
+  if (!window.confirm(`Remove the password from ${item.name}? Its files are encrypted with your vault key again and return to the Vault folder on your PCs.`)) return;
+  if (await run(() => nativeBridge.cloud.removeFolderLock(item.itemId), 'Could not remove the lock')) {
+    toast.success('Lock removed', `${item.name} is an ordinary vault folder again.`);
+    if (insideLock.value?.id === item.itemId) insideLock.value = null;
+    await loadItems();
+  }
+}
+
+async function changeFolderPassword(item: VaultItem) {
+  if (!(await nativeBridge.cloud.folderOpen(item.itemId).catch(() => false))) {
+    toast.info('Open the folder first', 'Enter its current password, or use your recovery key.');
+    return askLock(item, 'open');
+  }
+  askLock(item, 'change');
+}
+
+/** A new recovery key (FR-VLT-07): shown once, like the first one. */
+async function newRecoveryKey() {
+  if (!window.confirm('Make a new recovery key? Your current one stops working. Locked folders must be open first.')) return;
+  const key = await run(() => nativeBridge.cloud.newRecoveryKey(), 'Could not make a new recovery key');
+  if (key) recoveryKey.value = key;
+}
+
 function toggleTrash() {
   showTrash.value = !showTrash.value;
+  search.value = '';
   loadItems();
 }
 
@@ -349,6 +595,45 @@ async function restoreVersion(v: FileVersion) {
   await loadItems();
 }
 
+async function loadTransfersPaused() {
+  try {
+    transfersPaused.value = await nativeBridge.cloud.transfersPaused();
+  } catch {
+    transfersPaused.value = false;
+  }
+}
+
+async function toggleTransfers() {
+  const paused = transfersPaused.value;
+  const ok = await run(
+    () => (paused ? nativeBridge.cloud.resumeTransfers() : nativeBridge.cloud.pauseTransfers()),
+    paused ? 'Could not resume transfers' : 'Could not pause transfers',
+  );
+  if (ok !== undefined) transfersPaused.value = !paused;
+}
+
+async function loadAutoLock() {
+  try {
+    autoLock.value = await nativeBridge.cloud.autoLockMinutes();
+  } catch {
+    autoLock.value = null;
+  }
+}
+
+async function saveAutoLock(event: Event) {
+  const minutes = Number((event.target as HTMLSelectElement).value);
+  const previous = autoLock.value;
+  autoLock.value = minutes;
+  const saved = await run(() => nativeBridge.cloud.setAutoLockMinutes(minutes), 'Could not save the setting');
+  if (saved === undefined) autoLock.value = previous;
+  else autoLock.value = saved;
+}
+
+async function moved() {
+  moveTarget.value = null;
+  await loadItems();
+}
+
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   const units = ['KB', 'MB', 'GB'];
@@ -381,6 +666,19 @@ onMounted(() => {
       if (e.type === 'panic_lock') toast.warning('Panic Lock', 'Another of your devices locked this PC.');
       void refreshStatus();
     }),
+    nativeBridge.on('cloudFolderClosed', (e: { itemId: string }) => {
+      if (insideLock.value?.id === e.itemId) {
+        toast.info('Locked folder closed', `${insideLock.value.name} was closed after 5 minutes without use.`);
+        leaveLockedFolder(e.itemId);
+      }
+    }),
+    nativeBridge.on('cloudTransfersPaused', (e: { paused: boolean }) => {
+      transfersPaused.value = e.paused;
+    }),
+    nativeBridge.on('cloudLocked', (e: { reason: string }) => {
+      toast.warning('Vault locked', e.reason);
+      void refreshStatus();
+    }),
   );
   refreshStatus();
 });
@@ -392,12 +690,24 @@ onUnmounted(() => {
 const input =
   'w-full rounded-md border border-[#D0D5DD] dark:border-[#1E293B] bg-white dark:bg-[#0B1626] px-3 py-2 text-sm text-[#101828] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#122D55]/30';
 const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1';
+const searchInput =
+  'w-full rounded-md border border-[#D0D5DD] dark:border-[#1E293B] bg-white dark:bg-[#0B1626] pl-8 pr-3 py-1.5 text-sm text-[#101828] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#122D55]/30';
+const select =
+  'rounded-md border border-[#D0D5DD] dark:border-[#1E293B] bg-white dark:bg-[#0B1626] px-2 py-1.5 text-sm text-[#101828] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#122D55]/30';
 </script>
 
 <template>
   <div class="space-y-6">
     <PageHeader title="Cloud Vault" subtitle="End-to-end encrypted storage. Files are encrypted on this PC before upload.">
       <template v-if="screen === 'files'" #actions>
+        <Button variant="ghost" size="md" :disabled="busy" title="Replace your recovery key" @click="newRecoveryKey">
+          <template #icon><KeyRound class="w-4 h-4" /></template>
+          New recovery key
+        </Button>
+        <Button variant="ghost" size="md" :disabled="busy" @click="showChangePassphrase = true">
+          <template #icon><KeyRound class="w-4 h-4" /></template>
+          Change passphrase
+        </Button>
         <Button variant="secondary" size="md" :disabled="busy" @click="lockVault">
           <template #icon><Lock class="w-4 h-4" /></template>
           Lock vault
@@ -422,7 +732,16 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
       <p v-if="verifyNotice" class="mb-4 rounded-md bg-[#ECFDF3] px-3 py-2 text-sm text-[#027A48]">
         We sent a verification link to {{ email }}. Open it, then sign in.
       </p>
-      <form class="space-y-4" @submit.prevent="submitAuth">
+      <form v-if="mfaStep" class="space-y-4" @submit.prevent="submitMfa">
+        <p class="text-sm text-[#344054] dark:text-[#CBD5E1]">Two-step sign-in is on. Enter the 6-digit code from your authenticator app.</p>
+        <div>
+          <label :class="label" for="cloud-mfa-code">Code</label>
+          <input id="cloud-mfa-code" v-model="mfaCode" :class="input" inputmode="numeric" autocomplete="one-time-code" maxlength="8" pattern="[0-9 ]{6,9}" required autofocus />
+        </div>
+        <Button type="submit" variant="navy" size="md" :loading="busy" class="w-full">Verify</Button>
+        <button type="button" class="text-xs text-[#667085] hover:underline" @click="mfaStep = false">Back</button>
+      </form>
+      <form v-else class="space-y-4" @submit.prevent="submitAuth">
         <div>
           <label :class="label" for="cloud-email">Email</label>
           <input id="cloud-email" v-model="email" :class="input" type="email" autocomplete="username" required />
@@ -442,6 +761,13 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
         <Button type="submit" variant="navy" size="md" :loading="busy" class="w-full">
           {{ authMode === 'signIn' ? 'Sign in' : 'Create account' }}
         </Button>
+        <template v-if="status?.usesGoogle">
+          <div class="flex items-center gap-3 text-[11px] text-[#98A2B3]"><span class="h-px flex-1 bg-[#E4E7EC] dark:bg-[#1E293B]" />or<span class="h-px flex-1 bg-[#E4E7EC] dark:bg-[#1E293B]" /></div>
+          <Button type="button" variant="secondary" size="md" :disabled="busy" class="w-full" @click="googleSignIn">
+            <template #icon><svg class="w-4 h-4" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg></template>
+            Continue with Google
+          </Button>
+        </template>
       </form>
       <div class="mt-4 flex justify-between text-xs">
         <button class="text-[#122D55] dark:text-[#93C5FD] hover:underline" @click="authMode = authMode === 'signIn' ? 'signUp' : 'signIn'">
@@ -496,12 +822,37 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
             <template #icon><Copy class="w-3.5 h-3.5" /></template>
             Copy
           </Button>
+          <Button variant="secondary" size="sm" @click="printRecoveryKey">
+            <template #icon><Printer class="w-3.5 h-3.5" /></template>
+            Print
+          </Button>
         </div>
         <label class="mt-4 flex items-center gap-2 text-sm text-[#344054] dark:text-[#CBD5E1]">
           <input v-model="recoverySaved" type="checkbox" />
           I have saved my recovery key somewhere safe
         </label>
-        <Button class="mt-4" variant="navy" :disabled="!recoverySaved" @click="finishSetup">Open my vault</Button>
+        <form class="mt-4" @submit.prevent="finishSetup">
+          <template v-if="recoverySaved && checkGroups.length">
+            <p class="text-sm text-[#344054] dark:text-[#CBD5E1] mb-2">To check you saved it, type these two groups from your saved copy.</p>
+            <div class="flex gap-3">
+              <div v-for="(g, i) in checkGroups" :key="g" class="w-32">
+                <label :class="label" :for="`recovery-check-${i}`">Group {{ g + 1 }}</label>
+                <input
+                  :id="`recovery-check-${i}`"
+                  v-model="checkInputs[i]"
+                  :class="input + ' font-mono uppercase'"
+                  autocomplete="off"
+                  spellcheck="false"
+                  maxlength="8"
+                  required
+                  @input="checkError = ''"
+                />
+              </div>
+            </div>
+            <p v-if="checkError" class="mt-2 text-sm text-[#B42318]" role="alert">{{ checkError }}</p>
+          </template>
+          <Button type="submit" class="mt-4" variant="navy" :disabled="!recoverySaved">Open my vault</Button>
+        </form>
       </template>
     </div>
 
@@ -635,6 +986,17 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
             </li>
           </ul>
         </div>
+
+        <div class="mt-3 pt-3 border-t border-[#EAECF0] dark:border-[#1E293B] flex flex-wrap items-center gap-2 text-xs text-[#344054] dark:text-[#CBD5E1]">
+          <Clock class="w-4 h-4 text-[#667085]" />
+          <label for="auto-lock" class="font-semibold">Lock after</label>
+          <select id="auto-lock" :class="select" :value="autoLock ?? ''" :disabled="busy || autoLock === null" @change="saveAutoLock">
+            <option v-if="autoLock === null" value="" disabled>…</option>
+            <option v-for="m in autoLockOptions" :key="m" :value="m">{{ m === 1 ? '1 minute' : m === 60 ? '1 hour' : m === 120 ? '2 hours' : `${m} minutes` }}</option>
+            <option v-if="autoLock !== null && !autoLockOptions.includes(autoLock)" :value="autoLock">{{ autoLock }} minutes</option>
+          </select>
+          <span class="text-[#667085] dark:text-[#94A3B8]">of no use on this PC. Not when you chose to keep the vault unlocked.</span>
+        </div>
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -655,6 +1017,10 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
         </nav>
         <div class="flex gap-2">
           <template v-if="!showTrash">
+            <Button v-if="insideLock" variant="secondary" size="sm" :disabled="busy" title="Close this locked folder on this PC" @click="closeLockedFolder">
+              <template #icon><Lock class="w-4 h-4" /></template>
+              Close {{ insideLock.name }}
+            </Button>
             <Button variant="secondary" size="sm" :disabled="busy" @click="newFolder">
               <template #icon><FolderPlus class="w-4 h-4" /></template>
               New folder
@@ -664,12 +1030,23 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
               Upload files
             </Button>
           </template>
+          <Button variant="ghost" size="sm" :disabled="busy" :title="transfersPaused ? 'Resume uploads and downloads' : 'Pause uploads and downloads'" @click="toggleTransfers">
+            <template #icon>
+              <Play v-if="transfersPaused" class="w-4 h-4" />
+              <Pause v-else class="w-4 h-4" />
+            </template>
+            {{ transfersPaused ? 'Resume transfers' : 'Pause transfers' }}
+          </Button>
           <Button variant="ghost" size="sm" :disabled="busy" @click="toggleTrash">
             <template #icon><Trash2 class="w-4 h-4" /></template>
             {{ showTrash ? 'Back to vault' : 'Trash' }}
           </Button>
         </div>
       </div>
+
+      <p v-if="transfersPaused" class="-mt-3 text-xs text-[#B54708] dark:text-[#FEC84B]">
+        Transfers paused. Uploads and downloads continue from where they stopped when you resume.
+      </p>
 
       <div v-if="transfer" class="sec-card p-4 bg-white dark:bg-[#0F1E30]">
         <div class="flex justify-between text-xs text-[#344054] dark:text-[#CBD5E1] mb-2">
@@ -681,9 +1058,36 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
         </div>
       </div>
 
+      <div v-if="items.length" class="flex flex-wrap items-center gap-2">
+        <div class="relative flex-1 min-w-[12rem] max-w-xs">
+          <Search class="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#98A2B3]" />
+          <input v-model="search" :class="searchInput" type="search" placeholder="Search this folder" aria-label="Search this folder" />
+        </div>
+        <select v-model="typeFilter" :class="select" aria-label="Show type">
+          <option v-for="(text, key) in typeLabels" :key="key" :value="key">{{ text }}</option>
+        </select>
+        <select v-model="sortKey" :class="select" aria-label="Sort by">
+          <option value="name">Name</option>
+          <option value="date">{{ showTrash ? 'Date deleted' : 'Date modified' }}</option>
+          <option value="size">Size</option>
+        </select>
+        <Button variant="ghost" size="sm" :title="sortAsc ? 'Ascending' : 'Descending'" @click="sortAsc = !sortAsc">
+          <template #icon>
+            <ArrowUp v-if="sortAsc" class="w-4 h-4" />
+            <ArrowDown v-else class="w-4 h-4" />
+          </template>
+          {{ sortAsc ? 'Ascending' : 'Descending' }}
+        </Button>
+      </div>
+
       <div class="sec-card bg-white dark:bg-[#0F1E30] overflow-hidden">
         <EmptyState
-          v-if="!items.length && !busy"
+          v-if="items.length && !visibleItems.length && filtering"
+          title="Nothing matches"
+          description="No items in this folder match your search or type filter."
+        />
+        <EmptyState
+          v-else-if="!items.length && !busy"
           :title="showTrash ? 'Trash is empty' : 'This folder is empty'"
           :description="showTrash ? 'Deleted items stay here for 30 days.' : 'Upload files to encrypt them and keep them in your vault.'"
         />
@@ -693,32 +1097,53 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
               <th class="px-4 py-2 font-medium">Name</th>
               <th class="px-4 py-2 font-medium w-28">Size</th>
               <th class="px-4 py-2 font-medium w-44">{{ showTrash ? 'Deleted' : 'Modified' }}</th>
-              <th class="px-4 py-2 w-40" />
+              <th class="px-4 py-2 w-48" />
             </tr>
           </thead>
           <tbody>
             <tr
-              v-for="item in items"
+              v-for="item in visibleItems"
               :key="item.itemId"
               class="border-b last:border-0 border-[#F2F4F7] dark:border-[#1E293B] hover:bg-[#F9FAFB] dark:hover:bg-[#13243A]"
             >
               <td class="px-4 py-2">
-                <button class="flex items-center gap-2 text-left" :class="{ 'cursor-default': item.type !== 'folder' }" @click="openFolder(item)">
-                  <Folder v-if="item.type === 'folder'" class="w-4 h-4 text-[#F79009]" />
+                <button class="flex items-center gap-2 text-left" :class="{ 'cursor-default': item.type !== 'folder' || item.sealed }" @click="openFolder(item)">
+                  <span v-if="item.locked" class="relative" title="Locked folder: it has its own password">
+                    <Folder class="w-4 h-4 text-[#122D55] dark:text-[#93C5FD]" />
+                    <Lock class="absolute -right-1 -bottom-1 w-2.5 h-2.5 text-[#C5202B]" />
+                  </span>
+                  <Folder v-else-if="item.type === 'folder'" class="w-4 h-4 text-[#F79009]" />
                   <FileText v-else class="w-4 h-4 text-[#667085]" />
-                  <span :class="item.nameUnreadable ? 'italic text-[#D92D20]' : 'text-[#101828] dark:text-[#F8FAFC]'">{{ item.name }}</span>
+                  <span :class="item.nameUnreadable ? 'italic text-[#D92D20]' : item.sealed ? 'italic text-[#98A2B3]' : 'text-[#101828] dark:text-[#F8FAFC]'">{{ item.name }}</span>
                 </button>
               </td>
               <td class="px-4 py-2 text-[#667085]">{{ item.type === 'file' ? formatSize(item.size) : '—' }}</td>
               <td class="px-4 py-2 text-[#667085]">{{ new Date(item.deletedAt ?? item.updatedAt).toLocaleString() }}</td>
               <td class="px-4 py-2">
                 <div class="flex justify-end gap-1">
-                  <template v-if="!showTrash">
+                  <template v-if="!showTrash && item.sealed">
+                    <span class="text-xs text-[#98A2B3]">Open the folder to see it</span>
+                  </template>
+                  <template v-else-if="!showTrash">
+                    <Button v-if="item.type === 'folder' && !item.locked && !item.lockId" variant="ghost" size="sm" title="Lock with a password" :disabled="busy" @click="askLock(item, 'lock')">
+                      <Lock class="w-4 h-4" />
+                    </Button>
+                    <template v-if="item.locked">
+                      <Button variant="ghost" size="sm" title="Change folder password" :disabled="busy" @click="changeFolderPassword(item)">
+                        <KeyRound class="w-4 h-4" />
+                      </Button>
+                      <Button variant="ghost" size="sm" title="Remove the lock" :disabled="busy" @click="removeLock(item)">
+                        <LockOpen class="w-4 h-4" />
+                      </Button>
+                    </template>
                     <Button v-if="item.type === 'file'" variant="ghost" size="sm" title="Download" :disabled="busy" @click="download(item)">
                       <Download class="w-4 h-4" />
                     </Button>
                     <Button v-if="item.type === 'file'" variant="ghost" size="sm" title="Versions" :disabled="busy" @click="showVersions(item)">
                       <History class="w-4 h-4" />
+                    </Button>
+                    <Button variant="ghost" size="sm" title="Move to…" :disabled="busy" @click="moveTarget = item">
+                      <FolderInput class="w-4 h-4" />
                     </Button>
                     <Button variant="ghost" size="sm" title="Rename" :disabled="busy || item.nameUnreadable" @click="rename(item)">
                       <Pencil class="w-4 h-4" />
@@ -742,6 +1167,10 @@ const label = 'block text-xs font-medium text-[#344054] dark:text-[#CBD5E1] mb-1
         </table>
       </div>
     </template>
+    <FolderLockDialog :item="lockTarget" :mode="lockMode" @close="lockTarget = null" @done="lockDone" />
+    <ChangePassphraseDialog :open="showChangePassphrase" @close="showChangePassphrase = false" />
+    <MoveDialog :item="moveTarget" @close="moveTarget = null" @moved="moved" />
+
     <!-- Version history (FR-SYNC-06, FR-SYNC-07) -->
     <div v-if="versionsFor" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" @click.self="versionsFor = null">
       <div class="sec-card bg-white dark:bg-[#0F1E30] w-full max-w-lg p-5" role="dialog" aria-modal="true">

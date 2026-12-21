@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted } from 'vue';
 import { Loader2 } from 'lucide-vue-next';
+import { startShareIn } from './lib/shareIn';
 import { start, state } from './store';
 import SignInView from './views/SignInView.vue';
 import SetUpView from './views/SetUpView.vue';
@@ -9,6 +10,7 @@ import VaultShell from './views/VaultShell.vue';
 
 onMounted(() => {
   void start();
+  startShareIn();
 });
 </script>
 

@@ -15,12 +15,17 @@ export type ErrorCode =
   | 'chunks_missing'
   | 'quota_exceeded'
   | 'file_too_large'
+  | 'account_deleted'
   | 'invalid_rewrap'
+  | 'lock_boundary'
   | 'validation_failed'
   | 'vault_not_set_up'
   | 'feed_expired'
   | 'feature_disabled'
   | 'rate_limited'
+  | 'invalid_token'
+  | 'invalid_code'
+  | 'too_many_attempts'
   | 'internal';
 
 export class AppError extends Error {

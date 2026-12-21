@@ -373,6 +373,7 @@ public class VueBridgeController
             {
                 bool enabled = payload.TryGetProperty("enabled", out var en) && en.GetBoolean();
                 await _db.SetSettingAsync(RansomwareProtectionService.ProtectionEnabledSettingKey, enabled ? "true" : "false");
+                Cloud?.ReportRansomwareProtection(enabled);
                 await _db.AddSecurityEventAsync(new SecurityEvent
                 {
                     EventType = enabled ? "RansomwareProtectionEnabled" : "RansomwareProtectionDisabled",
@@ -383,6 +384,43 @@ public class VueBridgeController
                     ActionTaken = "Setting changed"
                 });
                 return true;
+            }
+
+            case "ransomware.incident":
+            {
+                // The last attack that paused sync, if its files have not been restored yet (FR-RAN-04).
+                string? since = await _db.GetSettingAsync(MainWindow.RansomwareIncidentSettingKey, "");
+                return string.IsNullOrEmpty(since) ? null : new { since };
+            }
+
+            case "ransomware.clearIncident":
+            {
+                bool falseAlarm = payload.TryGetProperty("falseAlarm", out var fa) && fa.GetBoolean();
+                await _db.SetSettingAsync(MainWindow.RansomwareIncidentSettingKey, "");
+                await _db.AddSecurityEventAsync(new SecurityEvent
+                {
+                    EventType = falseAlarm ? "RansomwareFalseAlarm" : "RansomwareRestoreDone",
+                    Severity = EventSeverity.Info,
+                    Description = falseAlarm ? "The last ransomware alert was marked as a false alarm." : "Files changed during the attack were restored.",
+                    ActionTaken = falseAlarm ? "Marked false alarm" : "Restored previous versions",
+                });
+                return true;
+            }
+
+            case "ransomware.simulate":
+            {
+                // FR-RAN-07: a harmless attack on a test folder of its own; nothing is locked or paused.
+                var result = await AttackSimulator.RunAsync(_ransomwareService);
+                await _db.AddSecurityEventAsync(new SecurityEvent
+                {
+                    EventType = "RansomwareSimulation",
+                    Severity = EventSeverity.Info,
+                    Description = result.Detected
+                        ? $"Attack simulation caught after {result.SecondsToDetect:0.##} s ({result.FilesAttacked} of {result.FilesInFolder} test files touched, score {result.Score})."
+                        : $"Attack simulation was not detected within {result.SecondsToDetect:0.#} s.",
+                    ActionTaken = "Test folder removed",
+                });
+                return result;
             }
 
             case "ransomware.dismissAlert":
@@ -618,7 +656,10 @@ public class VueBridgeController
                 if (payload.TryGetProperty("updateFrequency", out var uf))
                     await _db.SetSettingAsync("UpdateCheckFrequency", uf.GetString() ?? "Daily");
                 if (payload.TryGetProperty("ransomwareProtectionEnabled", out var rpe))
+                {
                     await _db.SetSettingAsync("RansomwareProtectionEnabled", rpe.GetBoolean() ? "true" : "false");
+                    Cloud?.ReportRansomwareProtection(rpe.GetBoolean());
+                }
                 if (payload.TryGetProperty("massModificationThreshold", out var mmt))
                     await _db.SetSettingAsync("MassModificationThreshold", mmt.GetInt32().ToString());
                 if (payload.TryGetProperty("explorerIntegrationEnabled", out var eie))

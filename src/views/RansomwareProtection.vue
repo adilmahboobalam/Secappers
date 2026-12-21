@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue';
+import { ref, onMounted, onUnmounted, computed } from 'vue';
 import PageHeader from '../components/layout/PageHeader.vue';
 import ThreatLevelComponent from '../components/security/ThreatLevel.vue';
 import SecurityEventComponent from '../components/security/SecurityEvent.vue';
@@ -20,7 +20,11 @@ import {
   AlertTriangle,
   History,
   Power,
+  RotateCcw,
+  FlaskConical,
 } from 'lucide-vue-next';
+import { nativeBridge } from '../services/nativeBridge';
+import type { RestorePlan, SimulationResult } from '../types';
 
 const ransomwareStore = useRansomwareStore();
 const folderStore = useFolderStore();
@@ -37,8 +41,83 @@ onMounted(async () => {
     ransomwareStore.refreshStatus(),
     folderStore.refreshFolders(),
     eventStore.refreshEvents(15),
+    loadIncident(),
   ]);
 });
+
+let offAlert: (() => void) | undefined;
+onMounted(() => {
+  offAlert = nativeBridge.on('ransomwareAlert', () => window.setTimeout(() => void loadIncident(), 1500));
+});
+onUnmounted(() => offAlert?.());
+
+// ---- After an attack: restore the files changed during it (FR-RAN-04, UC-09) ----
+const incident = ref<{ since: string } | null>(null);
+const plan = ref<RestorePlan | null>(null);
+const planError = ref('');
+const restoring = ref(false);
+
+async function loadIncident() {
+  try {
+    incident.value = await nativeBridge.ransomware.incident();
+  } catch {
+    incident.value = null;
+  }
+  plan.value = null;
+  planError.value = '';
+  if (!incident.value) return;
+  try {
+    plan.value = await nativeBridge.ransomware.restorePlan(incident.value.since);
+  } catch (err: any) {
+    planError.value = err?.message ?? String(err);
+  }
+}
+
+const toRestore = computed(() => plan.value?.items.filter((i) => i.action === 'restore') ?? []);
+const toRemove = computed(() => plan.value?.items.filter((i) => i.action === 'remove') ?? []);
+
+async function restoreFiles() {
+  if (!incident.value) return;
+  restoring.value = true;
+  try {
+    const res = await nativeBridge.ransomware.restore(incident.value.since);
+    if (res.problems.length) {
+      toast.warning('Some files were not restored', res.problems.map((p) => p.path + ': ' + p.message).join('\n'));
+    } else {
+      await nativeBridge.ransomware.clearIncident(false);
+      toast.success('Files restored', `${res.restored} file(s) are back as they were before the attack; ${res.removed} file(s) that appeared went to the Recycle Bin. Sync is running again.`);
+    }
+    await loadIncident();
+  } catch (err: any) {
+    toast.error('Restore failed', err?.message ?? String(err));
+  } finally {
+    restoring.value = false;
+  }
+}
+
+async function falseAlarm() {
+  await nativeBridge.ransomware.clearIncident(true);
+  await nativeBridge.cloud.syncResume().catch(() => undefined);
+  toast.info('Marked as a false alarm', 'Nothing was restored and sync is running again.');
+  await loadIncident();
+}
+
+// ---- Safe attack simulation (FR-RAN-07) ----
+const simulating = ref(false);
+const simulation = ref<SimulationResult | null>(null);
+
+async function runSimulation() {
+  simulating.value = true;
+  simulation.value = null;
+  try {
+    simulation.value = await nativeBridge.ransomware.simulate();
+    await eventStore.refreshEvents(15);
+  } catch (err: any) {
+    toast.error('Simulation failed', err?.message ?? String(err));
+  } finally {
+    simulating.value = false;
+  }
+}
 
 const isActive = computed(() => ransomwareStore.status.active);
 const threatLevel = computed(() => ransomwareStore.status.threatLevel);
@@ -157,6 +236,52 @@ async function handleConfirmPanicLock() {
       </div>
     </div>
 
+    <!-- Restore after an attack -->
+    <div v-if="incident" class="sec-card p-5 bg-white dark:bg-[#0F1E30] border-l-4 border-l-[#C5202B]">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="max-w-2xl">
+          <h3 class="flex items-center gap-2 text-base font-semibold text-[#101828] dark:text-[#F8FAFC]">
+            <RotateCcw class="w-4 h-4 text-[#C5202B]" /> Restore files changed during the attack
+          </h3>
+          <p class="mt-1 text-xs text-[#667085] dark:text-[#94A3B8]">
+            Suspicious activity was seen at {{ new Date(incident.since).toLocaleString() }} and sync was paused, so your cloud copies stayed as they were.
+            Remove the malware first (for example with a full Microsoft Defender scan), then restore. Files that appeared during the attack go to the Recycle Bin.
+          </p>
+        </div>
+        <div class="flex gap-2">
+          <Button variant="ghost" size="sm" :disabled="restoring" @click="falseAlarm">It was a false alarm</Button>
+          <Button variant="danger" size="sm" :loading="restoring" :disabled="!plan || !plan.items.length" @click="restoreFiles">
+            <template #icon><RotateCcw class="w-4 h-4" /></template>
+            Restore previous versions
+          </Button>
+        </div>
+      </div>
+      <p v-if="planError" class="mt-3 text-xs text-[#B42318]">{{ planError }}</p>
+      <template v-else-if="plan">
+        <p v-if="!plan.items.length" class="mt-3 text-xs text-[#027A48]">No synced or backed-up files changed since then.</p>
+        <div v-else class="mt-3 grid gap-3 md:grid-cols-2 text-xs">
+          <div>
+            <div class="font-semibold text-[#344054] dark:text-[#CBD5E1] mb-1">{{ toRestore.length }} file(s) to put back</div>
+            <ul class="max-h-40 overflow-auto space-y-0.5 text-[#475467] dark:text-[#94A3B8]">
+              <li v-for="i in toRestore" :key="i.localPath" class="truncate" :title="i.localPath">
+                {{ i.relativePath }} <span class="text-[#98A2B3]">· version of {{ i.versionCreatedAt ? new Date(i.versionCreatedAt).toLocaleString() : '' }}</span>
+              </li>
+            </ul>
+          </div>
+          <div v-if="toRemove.length">
+            <div class="font-semibold text-[#344054] dark:text-[#CBD5E1] mb-1">{{ toRemove.length }} file(s) that appeared (to the Recycle Bin)</div>
+            <ul class="max-h-40 overflow-auto space-y-0.5 text-[#475467] dark:text-[#94A3B8]">
+              <li v-for="i in toRemove" :key="i.localPath" class="truncate" :title="i.localPath">{{ i.relativePath }}</li>
+            </ul>
+          </div>
+        </div>
+        <p v-if="plan.unavailable.length" class="mt-2 text-[11px] text-[#B54708]">
+          Not checked (locked or missing): {{ plan.unavailable.join(', ') }}. Unlock them and open this page again.
+        </p>
+        <p class="mt-2 text-[11px] text-[#98A2B3]">Only files in your Vault folder and backed-up folders can be restored. Back up your protected folders to make them restorable.</p>
+      </template>
+    </div>
+
     <!-- Threat Level Visual (Section 16) -->
     <ThreatLevelComponent :level="threatLevel" />
 
@@ -215,6 +340,35 @@ async function handleConfirmPanicLock() {
         <div class="text-[11px] text-[#667085] dark:text-[#94A3B8] mt-1">
           Heuristic score: 0/100
         </div>
+      </div>
+    </div>
+
+    <!-- Safe attack simulation -->
+    <div class="sec-card p-5 bg-white dark:bg-[#0F1E30]">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="max-w-2xl">
+          <h3 class="flex items-center gap-2 text-base font-semibold text-[#101828] dark:text-[#F8FAFC]">
+            <FlaskConical class="w-4 h-4 text-[#122D55] dark:text-[#93C5FD]" /> Test the protection safely
+          </h3>
+          <p class="mt-1 text-xs text-[#667085] dark:text-[#94A3B8]">
+            Creates a test folder of 40 sample files, then scrambles and renames them like ransomware would. Only that test folder is touched,
+            nothing is locked or paused, and the folder is deleted afterwards.
+          </p>
+        </div>
+        <Button variant="secondary" size="sm" :loading="simulating" @click="runSimulation">
+          <template #icon><FlaskConical class="w-4 h-4" /></template>
+          Run attack simulation
+        </Button>
+      </div>
+      <div v-if="simulation" class="mt-3 rounded-md p-3 text-xs" :class="simulation.detected ? 'bg-[#ECFDF3] text-[#027A48]' : 'bg-[#FEF3F2] text-[#B42318]'">
+        <template v-if="simulation.detected">
+          Caught after <strong>{{ simulation.secondsToDetect.toFixed(2) }} s</strong>, after {{ simulation.filesAttacked }} of {{ simulation.filesInFolder }} test files
+          were changed. Level {{ simulation.level }}, score {{ simulation.score }}/100.
+          <span v-if="simulation.indicators.length" class="block mt-1 text-[#475467]">Signs: {{ simulation.indicators.join('; ') }}</span>
+        </template>
+        <template v-else>
+          Not detected within {{ simulation.secondsToDetect.toFixed(1) }} s. Check that ransomware protection is on.
+        </template>
       </div>
     </div>
 

@@ -106,6 +106,30 @@ export async function sweepTrash(
   return purged;
 }
 
+/**
+ * Removes everything of accounts whose deletion was asked for (FR-ACC-06): stored files, items,
+ * versions, devices, history and the account itself. Runs with the hourly sweep, well within the
+ * 30 days the user is promised. Returns the number of accounts removed.
+ */
+export async function sweepDeletedAccounts(db: Database, storage: BlobStorage, now = new Date()): Promise<number> {
+  const users = await db.col.users.find({ deleteRequestedAt: { $type: 'date', $lte: now } }, { projection: { _id: 1 } }).toArray();
+  for (const { _id: userId } of users) {
+    await storage.deletePrefix(`${userId}/`);
+    await Promise.all([
+      db.col.items.deleteMany({ userId }),
+      db.col.versions.deleteMany({ userId }),
+      db.col.uploads.deleteMany({ userId }),
+      db.col.changes.deleteMany({ userId }),
+      db.col.commands.deleteMany({ userId }),
+      db.col.activity.deleteMany({ userId }),
+      db.col.alerts.deleteMany({ userId }),
+      db.col.devices.deleteMany({ userId }),
+    ]);
+    await db.col.users.deleteOne({ _id: userId });
+  }
+  return users.length;
+}
+
 /** Runs the trash sweep now and then every hour. Returns a function that stops it. */
 export function startTrashSweeper(
   db: Database,
@@ -113,7 +137,10 @@ export function startTrashSweeper(
   onPurged: (userId: string, latestSeq: number) => void,
   everyMs = 60 * 60 * 1000,
 ): () => void {
-  const run = () => void sweepTrash(db, storage, onPurged).catch((err) => console.error('Trash sweep failed', err));
+  const run = () => {
+    void sweepTrash(db, storage, onPurged).catch((err) => console.error('Trash sweep failed', err));
+    void sweepDeletedAccounts(db, storage).catch((err) => console.error('Account clean-up failed', err));
+  };
   run();
   const timer = setInterval(run, everyMs);
   timer.unref();

@@ -142,6 +142,60 @@ public class RansomwareMonitoringTests : IDisposable
         Assert.Equal(folder.Id, alerts.TryPeek(out var a) ? a.FolderId : null);
     }
 
+    /// <summary>The Vault folder sync keeps is watched; sync's own writes there are not an attack, other writes are.</summary>
+    [Fact]
+    public async Task SyncFolder_IsWatched_IgnoresSyncsOwnWrites_AndCatchesAnAttack()
+    {
+        await _db.InitializeAsync();
+        string vault = Path.Combine(_testBaseDir, "Secapper Vault");
+        Directory.CreateDirectory(vault);
+        await _ransomware.SetSyncFoldersAsync([new FolderRecord { Id = "sync:root1", FolderPath = vault, FolderName = "Secapper Vault" }]);
+        await _ransomware.RefreshMonitoringAsync();
+        Assert.True(_ransomware.IsMonitoring("sync:root1"), "refresh keeps the sync folder");
+
+        var alerts = new ConcurrentBag<ThreatAlert>();
+        _ransomware.ThreatDetected += (_, alert) => alerts.Add(alert);
+
+        // Sync downloads a burst of files, including names that look like ransomware's.
+        for (int i = 0; i < 30; i++)
+        {
+            string p = Path.Combine(vault, $"photo_{i}.locked");
+            _ransomware.IgnoreLocalWrite(p);
+            File.WriteAllBytes(p + ".secapper-download", System.Security.Cryptography.RandomNumberGenerator.GetBytes(4096));
+            File.Move(p + ".secapper-download", p);
+        }
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
+        Assert.Empty(alerts);
+
+        // Something else does the same: that is an attack.
+        for (int i = 0; i < 30; i++) File.WriteAllText(Path.Combine(vault, $"doc_{i}.locked"), "x");
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
+        Assert.Contains(alerts, al => al.FolderId == "sync:root1");
+
+        await _ransomware.SetSyncFoldersAsync([]);
+        Assert.False(_ransomware.IsMonitoring("sync:root1"));
+    }
+
+    [Fact]
+    public async Task AttackSimulation_IsCaught_LeavesNothingBehind_AndSurvivesARefresh()
+    {
+        await _db.InitializeAsync();
+        var events = await _db.GetRecentSecurityEventsAsync(100);
+        string root = Path.Combine(_testBaseDir, "simulation");
+        var run = AttackSimulator.RunAsync(_ransomware, root, fileCount: 40);
+        await Task.Delay(1200);
+        await _ransomware.RefreshMonitoringAsync(); // must not stop the simulation's watcher
+        var result = await run;
+
+        Assert.True(result.Detected, "the simulated attack must be detected");
+        Assert.True(result.SecondsToDetect < 5, $"took {result.SecondsToDetect} s");
+        Assert.True(result.Score >= 50);
+        Assert.True(result.FilesAttacked < result.FilesInFolder || result.FilesAttacked == 40);
+        Assert.False(Directory.Exists(result.TestFolder), "the test folder is removed");
+        Assert.Equal(0, _ransomware.MonitoredFolderCount);
+        Assert.Equal(events.Count, (await _db.GetRecentSecurityEventsAsync(100)).Count); // no false incident logged
+    }
+
     public void Dispose()
     {
         _ransomware.Dispose();

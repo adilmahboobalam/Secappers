@@ -23,6 +23,7 @@
     "@capacitor/share": "^8.0.3",
     "@secapper/cloud": "file:../packages/cloud",
     "@secapper/crypto": "file:../packages/crypto",
+    "@secapper/organiser": "file:../packages/organiser",
     "lucide-vue-next": "^0.475.0",
     "vue": "^3.5.13"
   },

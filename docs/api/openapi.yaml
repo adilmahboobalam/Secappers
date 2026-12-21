@@ -16,6 +16,19 @@ info:
     device signed out remotely loses access to the vault at once. All data is limited to the signed-in user; IDs belonging to
     another user return `404`, never `403` (NFR-SEC-02).
 
+    **Two-step sign-in (FR-ACC-04).** Sign-in, including the TOTP second step, happens with Firebase
+    Authentication (Identity Toolkit `accounts:signInWithPassword`, `mfaSignIn:finalize`,
+    `mfaEnrollment:start|finalize|withdraw`), not with this API. `GET /v1/account` reads whether the
+    user has a second factor (`mfaEnabled`) from Firebase and records `mfa_changed` activity when it
+    changes. In development (AUTH_MODE=dev) the `/v1/dev/*` routes copy those steps.
+
+    **Rate limits (NFR-SEC-04).** Per device: `RATE_LIMIT_PER_MINUTE` (default 60) on `/v1/*`.
+    Per user: `AUTH_RATE_LIMIT_PER_MINUTE` (default 10) on `/v1/account/keys` (vault key changes).
+    Per address: `FAILED_AUTH_PER_MINUTE` (default 30) requests answered `401`; after that every request
+    from the address gets `429` for the rest of the minute, so tokens cannot be guessed. Development
+    sign-in routes: `AUTH_RATE_LIMIT_PER_MINUTE` per address. A `429` has code `rate_limited` and the
+    standard `RateLimit-*` headers.
+
     **Errors.** Every error uses the `Error` schema. `code` is stable and meant for code;
     `message` is for people.
 
@@ -24,7 +37,8 @@ info:
     Within 10 seconds of connecting, the client sends `{"type":"auth","token":"<ID token>","deviceId":"<id>"}`;
     the server answers `{"type":"ready","latestSeq":n}`. After that the server sends
     `{"type":"changes","latestSeq":n}` (read `GET /v1/changes`), `{"type":"command","deviceId","commandId","command"}`
-    (to the target device only) and `{"type":"device_revoked","deviceId"}`. Messages carry no file data or names.
+    (to the target device only), `{"type":"alert","alertId","kind","severity","summary"}` (a new security alert;
+    read `GET /v1/alerts`) and `{"type":"device_revoked","deviceId"}`. Messages carry no file data or names.
     Close codes: `4001` bad token, `4003` device signed out or unknown, `4008` no auth in time,
     `4009` too many connections. The server pings every 30 seconds. A client that is not
     connected polls `GET /v1/changes` instead; nothing is lost, only delayed.
@@ -85,8 +99,10 @@ paths:
       summary: Development sign-in (AUTH_MODE=dev only)
       description: |
         Returns a test ID token for any email, so the apps run locally without a Firebase project.
-        The route does not exist when the server uses Firebase sign-in, and the server refuses
-        AUTH_MODE=dev in production.
+        The `/v1/dev/*` routes do not exist when the server uses Firebase sign-in, and the server
+        refuses AUTH_MODE=dev in production. When the account has two-step sign-in on, the answer is
+        `mfaPendingCredential` and `mfaInfo` instead of tokens, as Firebase does; finish with
+        `POST /v1/dev/mfa/sign-in`.
       operationId: devSignIn
       security: []
       requestBody:
@@ -100,17 +116,149 @@ paths:
                 email: { type: string, format: email }
       responses:
         '200':
-          description: Test token
+          description: Test tokens, or the second step
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/DevTokens'
+                  - type: object
+                    required: [mfaPendingCredential, mfaInfo]
+                    properties:
+                      mfaPendingCredential: { type: string, description: Valid for 5 minutes and 5 wrong codes. }
+                      mfaInfo:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            mfaEnrollmentId: { type: string, example: totp }
+                            displayName: { type: string }
+                            totpInfo: { type: object }
+        '400': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/dev/refresh:
+    post:
+      tags: [Health]
+      summary: Development token refresh (AUTH_MODE=dev only)
+      operationId: devRefresh
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: Tokens
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DevTokens' }
+        '400': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/dev/mfa/sign-in:
+    post:
+      tags: [Health]
+      summary: Development second sign-in step (AUTH_MODE=dev only)
+      description: The code from the authenticator app. After 5 wrong codes the pending credential stops working (`429 too_many_attempts`).
+      operationId: devMfaSignIn
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mfaPendingCredential, mfaEnrollmentId, verificationCode]
+              properties:
+                mfaPendingCredential: { type: string }
+                mfaEnrollmentId: { type: string }
+                verificationCode: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        '200':
+          description: Tokens
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DevTokens' }
+        '400': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/dev/mfa/enroll/start:
+    post:
+      tags: [Health]
+      summary: Start turning on two-step sign-in (AUTH_MODE=dev only)
+      operationId: devMfaEnrollStart
+      responses:
+        '200':
+          description: The shared key to put in an authenticator app
           content:
             application/json:
               schema:
                 type: object
-                required: [idToken, uid, email, expiresIn]
                 properties:
-                  idToken: { type: string }
-                  uid: { type: string }
-                  email: { type: string }
-                  expiresIn: { type: integer, example: 3600 }
+                  totpSessionInfo:
+                    type: object
+                    properties:
+                      sharedSecretKey: { type: string, description: Base32 }
+                      verificationCodeLength: { type: integer, example: 6 }
+                      hashingAlgorithm: { type: string, example: SHA1 }
+                      periodSec: { type: integer, example: 30 }
+                      sessionInfo: { type: string }
+                      finalizeEnrollmentTime: { type: string, format: date-time }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/dev/mfa/enroll/finalize:
+    post:
+      tags: [Health]
+      summary: Finish turning on two-step sign-in with a code (AUTH_MODE=dev only)
+      operationId: devMfaEnrollFinalize
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionInfo, verificationCode]
+              properties:
+                sessionInfo: { type: string }
+                verificationCode: { type: string }
+      responses:
+        '200':
+          description: Tokens
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DevTokens' }
+        '400': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /v1/dev/mfa/withdraw:
+    post:
+      tags: [Health]
+      summary: Turn off two-step sign-in (AUTH_MODE=dev only)
+      description: Needs a sign-in (with the second step) from the last 5 minutes, otherwise `401 recent_sign_in_required`.
+      operationId: devMfaWithdraw
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mfaEnrollmentId]
+              properties:
+                mfaEnrollmentId: { type: string }
+      responses:
+        '200':
+          description: Tokens
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DevTokens' }
+        '400': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
 
   # ---------------------------------------------------------------- Account
@@ -165,6 +313,7 @@ paths:
               properties:
                 displayName: { type: string, maxLength: 80 }
                 aiFeatures: { $ref: '#/components/schemas/AiFeatureSettings' }
+                posture: { $ref: '#/components/schemas/AccountPosture' }
       responses:
         '200':
           description: Updated
@@ -175,7 +324,7 @@ paths:
     delete:
       tags: [Account]
       summary: Request account deletion
-      description: Marks the account for deletion; all data is removed within 30 days (FR-ACC-06). Needs a token issued in the last 5 minutes.
+      description: Marks the account for deletion; all data is removed within 30 days (FR-ACC-06). Needs a token issued in the last 5 minutes. Every device is signed out at once, and from then on every request for the account gets `403 account_deleted`; an hourly job removes its items, versions, stored files, devices and history.
       operationId: deleteAccount
       responses:
         '202': { description: Deletion scheduled }
@@ -346,6 +495,11 @@ paths:
                 pushToken: { type: string }
                 appVersion: { type: string }
                 syncPaused: { type: boolean }
+                ransomwareProtection: { type: boolean, description: Ransomware protection is on (PC only). }
+                sensitiveUnlocked:
+                  type: integer
+                  minimum: 0
+                  description: Files the on-device organiser thinks are IDs or financial records, outside the protected folders. Only the count is sent.
       responses:
         '200':
           description: Updated
@@ -1198,6 +1352,16 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
 
   schemas:
+    DevTokens:
+      type: object
+      required: [idToken, uid, email, expiresIn]
+      properties:
+        idToken: { type: string }
+        refreshToken: { type: string }
+        uid: { type: string }
+        email: { type: string }
+        expiresIn: { type: integer, example: 3600 }
+
     Uuid:
       type: string
       format: uuid
@@ -1251,8 +1415,9 @@ components:
                 Stable codes: `unauthenticated`, `device_revoked`, `email_not_verified`,
                 `recent_sign_in_required`, `not_found`, `conflict`, `version_conflict`,
                 `item_exists`, `chunks_missing`, `quota_exceeded`, `file_too_large`,
-                `invalid_rewrap`, `validation_failed`, `vault_not_set_up`, `feed_expired`,
-                `rate_limited`, `internal`.
+                `invalid_rewrap`, `lock_boundary`, `account_deleted`, `validation_failed`, `vault_not_set_up`, `feed_expired`,
+                `rate_limited`, `feature_disabled` (an AI feature the user turned off), `internal`;
+                development sign-in only: `invalid_token`, `invalid_code`, `too_many_attempts`.
             message: { type: string }
             details: { type: object, additionalProperties: true }
             requestId: { type: string }
@@ -1316,8 +1481,19 @@ components:
           type: integer
           description: Latest change number. A new device lists the vault, then follows `/v1/changes` from here.
         aiFeatures: { $ref: '#/components/schemas/AiFeatureSettings' }
+        posture: { $ref: '#/components/schemas/AccountPosture' }
         createdAt: { type: string, format: date-time }
         deleteRequestedAt: { type: [string, 'null'], format: date-time }
+
+    AccountPosture:
+      type: object
+      description: >-
+        What the user's devices know about the account's protection, for the security score. Measured on
+        the device: the passphrase itself never leaves it, only this word.
+      additionalProperties: false
+      properties:
+        recoveryKeyConfirmed: { type: boolean }
+        passphraseStrength: { type: string, enum: [weak, fair, strong] }
 
     Usage:
       type: object
@@ -1349,7 +1525,7 @@ components:
       required: [commandId, type, createdAt]
       properties:
         commandId: { $ref: '#/components/schemas/Uuid' }
-        type: { type: string, enum: [panic_lock, sign_out] }
+        type: { type: string, enum: [panic_lock, sign_out, require_passphrase] }
         createdAt: { type: string, format: date-time }
         deliveredAt: { type: [string, 'null'], format: date-time }
         result: { type: [string, 'null'], enum: [done, failed, null] }
@@ -1372,7 +1548,10 @@ components:
         type: { type: string, enum: [file, folder] }
         encName: { $ref: '#/components/schemas/EncryptedName' }
         lockId:
-          description: Nearest locked folder above (or this folder, if it is locked); `null` if the item uses vault keys.
+          description: >-
+            The locked folder whose key encrypts this item's name and file keys; `null` if it uses the vault
+            keys. A locked folder's own name stays encrypted with its parent's keys, so its own `lockId` is its
+            parent's. Locks are not nested, and items are not moved across a lock (`409 lock_boundary`).
           oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }]
         lock: { $ref: '#/components/schemas/FolderLock' }
         currentVersion: { $ref: '#/components/schemas/Version' }

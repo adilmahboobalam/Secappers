@@ -67,35 +67,38 @@ flowchart TB
 | Crypto libraries | Everything in the encryption spec | Send keys or plaintext over the network |
 | Sync engine | Watches the vault folder, queues uploads, applies the change feed, handles conflicts | Delete local files on its own judgement (FR-SYNC-10) |
 | API | Accounts, devices, items, versions, change feed, SAS links, activity, realtime notices | See plaintext; serve another user's data |
-| AI service | Feature extraction, anomaly and ransomware models, security score, recommendations, storage report | Receive names or contents (FR-AI-07); talk to clients directly |
+| AI service | Unusual-activity scoring (per-user Isolation Forest plus rules). The ransomware classifier runs on the PC; the security score, recommendations and storage report are rules in the API | Receive names or contents (FR-AI-07); talk to clients directly |
 | Blob Storage | Stores encrypted chunks | — |
-| MongoDB | Stores metadata, change feed, activity, model parameters | — |
+| MongoDB | Stores metadata, change feed, activity and alerts (no model parameters: the anomaly model is built from the history sent with each request) | — |
 | Firebase | Sign-in, tokens, MFA, push | — |
 
-### 1.2 Repository layout (target)
+### 1.2 Repository layout (as built)
 
 ```text
 Secappers/
-├── apps/
-│   ├── desktop/                 existing .NET solution (moved from src/)
-│   │   ├── SecApper.FolderLocker/
-│   │   ├── SecApper.Security/
-│   │   ├── SecApper.Crypto/     new
-│   │   ├── SecApper.Sync/       new
-│   │   ├── SecApper.Updater/
-│   │   └── SecApper.FolderLocker.Tests/
-│   └── mobile/                  new: Capacitor Android project
+├── src/                         desktop: Vue 3 interface and the .NET solution
+│   ├── SecApper.FolderLocker/   WPF host, WebView2, bridge
+│   ├── SecApper.Security/       local lock, ransomware monitor and classifier, updates
+│   ├── SecApper.Crypto/         C# encryption spec v1
+│   ├── SecApper.Cloud/          C# cloud client
+│   ├── SecApper.Sync/           sync engine
+│   ├── SecApper.Updater/
+│   └── *.Tests/
+├── mobile/                      Capacitor Android app with its own Vue 3 screens
 ├── packages/
-│   ├── ui/                      Vue 3 interface (moved from src/)
-│   └── crypto/                  new: TypeScript encryption spec v1
-├── server/                      new: API
-├── ai/                          new: AI service, notebooks, datasets
+│   ├── crypto/                  TypeScript encryption spec v1
+│   ├── cloud/                   TypeScript cloud client
+│   └── organiser/               on-device file organiser
+├── server/                      API
+├── ai/                          AI service, training scripts, models, reports
 ├── docs/
 ├── tools/
 └── installer/
 ```
 
-The move happens at the start of Phase 2, in a commit of its own so the history stays readable.
+The Phase 1 plan moved the desktop into `apps/` and the Vue interface into a shared `packages/ui`.
+This was not done: the desktop stays in `src/`, and the phone has its own screens, sharing the
+encryption, the cloud client and the design colours instead. There is no `packages/ui`.
 
 ---
 
@@ -192,7 +195,6 @@ erDiagram
     USER ||--o{ CHANGE : "has feed"
     USER ||--o{ ACTIVITY : generates
     USER ||--o{ ALERT : receives
-    USER ||--o| MODEL : "has trained"
     ITEM ||--o{ ITEM : "contains (parentId)"
     ITEM ||--o{ VERSION : "has"
     VERSION ||--o| UPLOAD : "being uploaded by"
@@ -275,7 +277,10 @@ erDiagram
         string userId FK
         uuid deviceId FK
         string type "sign_in | vault_open | upload | download | delete | restore | lock | unlock_failed | threat | ..."
-        object features "counts, bytes, hour, country, new device"
+        uuid itemId
+        int count
+        long bytes
+        string country
         date at
     }
     ALERT {
@@ -288,17 +293,10 @@ erDiagram
         string status "open | confirmed | dismissed"
         date createdAt
     }
-    MODEL {
-        string userId PK
-        string kind "isolation_forest"
-        binary parameters
-        int trainedOnEvents
-        date trainedAt
-    }
     COMMAND {
         uuid _id PK
         uuid deviceId FK
-        string type "panic_lock | sign_out"
+        string type "panic_lock | sign_out | require_passphrase"
         date createdAt
         date deliveredAt
     }
@@ -483,8 +481,11 @@ sequenceDiagram
     API--)API: notify user's other devices (WebSocket / FCM)
 ```
 
-If the app stops part-way, `GET /v1/uploads/{id}` lists the received chunks and the app sends only
-the rest (FR-FIL-06). An unfinished upload never becomes the current version (NFR-REL-01).
+`GET /v1/uploads/{id}` lists the chunks the server has received. The built apps retry a failed
+chunk (network errors, 5xx and 429) and can pause and resume a transfer (FR-FIL-06); an upload cut
+off by an app restart starts again as a new version. Each change uploads the whole file as a new
+version with its own file key, so chunks belong to one version; uploading only changed chunks
+(FR-SYNC-04) is future work. An unfinished upload never becomes the current version (NFR-REL-01).
 
 ### 6.3 Sync between devices (UC-04)
 
@@ -658,9 +659,7 @@ flowchart LR
     end
     ACT[("activity")] --> FE["Feature extraction<br/>per event and per hour"]
     FE --> IF["Isolation Forest<br/>per user"]
-    FE --> RC["Gradient boosting<br/>ransomware windows"]
     IF --> SC["Scorer"]
-    RC --> SC
     SC --> AL[("alerts")]
     ACC[("account, devices,<br/>items: sizes, hashes")] --> REC["Recommendation rules<br/>+ weights"]
     AL --> REC
@@ -673,9 +672,9 @@ flowchart LR
 
 | Model | Input features | Training | Output |
 |---|---|---|---|
-| Unusual behaviour (Isolation Forest, per user) | hour of day (cyclic), weekday, new device, new country, failed unlocks in last hour, bytes downloaded and items deleted per hour, distance from usual devices | Retrained nightly once 14 days of activity exist; rules before that | Anomaly score 0–1 and the top contributing features (reasons) |
-| Ransomware (gradient boosting) | per window: events by type, rename ratio, new-extension ratio, mean entropy change, header mismatch ratio, distinct files, burst rate | Offline, on labelled simulated attacks and normal workloads; exported to ONNX and run on the PC | Probability; Critical ≥ 0.9, High ≥ 0.6 |
-| Organiser (on device) | extension, MIME type, size, name tokens | Small multinomial Naive Bayes trained offline on a public file-name dataset, shipped with the app | Category + confidence |
+| Unusual behaviour (Isolation Forest, per user) | 12 features per hourly window: hour of day (cyclic), weekday, new device, new country, failed unlocks, downloads and bytes downloaded, deletes, uploads, and how long the device has been active | Not stored: the AI service fits a forest on the user's history windows sent with each request (cached in memory) once 14 days of history exist; rules before that | Anomaly score 0–1 and the top contributing features (reasons) |
+| Ransomware (gradient boosting) | per window: events by type, rename ratio, new-extension ratio, mean entropy change, header mismatch ratio, distinct files, burst rate | Offline in Python (scikit-learn), on labelled simulated attacks and normal workloads; exported as JSON trees (`ai/models/ransomware-model.json`), embedded in `SecApper.Security` and evaluated in C# on the PC (no ONNX) | Probability; Critical ≥ 0.9, High ≥ 0.6 |
+| Organiser (on device) | name tokens, extension and size bucket of the decrypted vault file names (no contents) | Small multinomial Naive Bayes trained offline on simulated file-name patterns, shipped as JSON in `packages/organiser` | Category + confidence |
 
 ### 9.3 Security score
 

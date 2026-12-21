@@ -28,7 +28,7 @@ public class UpdateService : IUpdateService
         {
             Timeout = TimeSpan.FromMinutes(15)
         };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("SecApper-Updater/1.1.0 (Windows NT 10.0; Win64; x64)");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"SecApper-Updater/{typeof(UpdateService).Assembly.GetName().Version?.ToString(3) ?? "2.0.0"} (Windows NT 10.0; Win64; x64)");
         return client;
     }
 
@@ -37,11 +37,18 @@ public class UpdateService : IUpdateService
 
     public string CurrentVersion => _currentVersion;
 
-    public UpdateService(IDatabaseService databaseService, string? customVersion = null)
+    /// <summary>Release public key that must have signed the manifest; empty means signatures are not required.</summary>
+    private readonly string _signingKey;
+
+    public UpdateService(IDatabaseService databaseService, string? customVersion = null, string? signingPublicKey = null)
     {
         _databaseService = databaseService;
         _currentVersion = customVersion ?? ResolveCurrentVersion();
+        _signingKey = signingPublicKey ?? UpdateSigning.EmbeddedPublicKey;
     }
+
+    /// <summary>Whether this build refuses update manifests that are not signed by the release key.</summary>
+    public bool RequiresSignedManifests => !string.IsNullOrWhiteSpace(_signingKey);
 
     private static string ResolveCurrentVersion()
     {
@@ -173,6 +180,16 @@ public class UpdateService : IUpdateService
             if (updateInfo == null || string.IsNullOrWhiteSpace(updateInfo.Version) || string.IsNullOrWhiteSpace(updateInfo.DownloadUrl))
             {
                 return new UpdateCheckResult(false, null, _currentVersion, "Invalid update manifest format.");
+            }
+
+            // FR-DSK-02: the manifest must be signed by the release key and name the installer's SHA-256.
+            if (RequiresSignedManifests)
+            {
+                if (string.IsNullOrWhiteSpace(updateInfo.Sha256) || !UpdateSigning.Verify(updateInfo, _signingKey))
+                {
+                    return new UpdateCheckResult(false, null, _currentVersion,
+                        "Security error: the update manifest is not signed by Secapper's release key, so it was ignored.");
+                }
             }
 
             // 4. Record last check time
@@ -482,6 +499,12 @@ public class UpdateService : IUpdateService
         if (fileInfo.Length == 0)
         {
             errorMessage = "Update package file is empty.";
+            return false;
+        }
+
+        if (RequiresSignedManifests && string.IsNullOrWhiteSpace(expectedUpdate.Sha256))
+        {
+            errorMessage = "The update has no SHA-256 to check the download against.";
             return false;
         }
 

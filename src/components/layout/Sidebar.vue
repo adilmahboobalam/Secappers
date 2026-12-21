@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   Cloud,
+  Sparkles,
   LayoutDashboard,
   FolderLock,
   FolderCheck,
@@ -60,6 +61,11 @@ const securityNavItems: NavItem[] = [
     path: '/protected-folders',
     icon: FolderCheck,
     badge: () => (lockedCount.value > 0 ? lockedCount.value.toString() : null),
+  },
+  {
+    name: 'Insights',
+    path: '/insights',
+    icon: Sparkles,
   },
   {
     name: 'Ransomware Protection',

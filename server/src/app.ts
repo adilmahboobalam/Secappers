@@ -4,14 +4,14 @@ import cors from 'cors';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
-import { z } from 'zod';
 import { createActivityLog } from './activity.js';
 import { createAnomalyMonitor, localScorer, remoteScorer, type AnomalyMonitor } from './anomaly.js';
-import { authenticate, signDevToken, type TokenVerifier } from './auth.js';
+import { authenticate, type TokenVerifier } from './auth.js';
 import type { Config } from './config.js';
 import type { Database } from './db.js';
 import { AppError, errorHandler, unknownRoute } from './errors.js';
 import { accountRoutes } from './routes/account.js';
+import { devAuthRoutes, devMfaEnrolled } from './routes/devAuth.js';
 import { activityRoutes, alertRoutes } from './routes/activity.js';
 import { insightRoutes } from './routes/insights.js';
 import { changeRoutes } from './routes/changes.js';
@@ -72,15 +72,47 @@ export function createApp({ config, db, verifier, storage, notify = () => {}, on
   // Development sign-in: lets the apps run locally without a Firebase project.
   // Only exists when AUTH_MODE=dev, which the configuration refuses in production.
   if (config.AUTH_MODE === 'dev') {
-    app.post('/v1/dev/sign-in', (req, res) => {
-      const { email } = z.object({ email: z.string().trim().toLowerCase().email().max(254) }).strict().parse(req.body);
-      const uid = `dev${crypto.createHash('sha256').update(email).digest('hex').slice(0, 24)}`;
-      res.json({ idToken: signDevToken(config.DEV_AUTH_SECRET!, { uid, email }, 3600), uid, email, expiresIn: 3600 });
-    });
+    app.use(
+      '/v1/dev',
+      rateLimit({
+        windowMs: 60_000,
+        limit: config.AUTH_RATE_LIMIT_PER_MINUTE,
+        standardHeaders: 'draft-7',
+        legacyHeaders: false,
+        handler: (_req, _res, next) => next(new AppError(429, 'rate_limited', 'Too many sign-in attempts. Wait a minute and try again.')),
+      }),
+      devAuthRoutes(db, config.DEV_AUTH_SECRET!, verifier),
+    );
   }
+  const mfaEnrolled = config.AUTH_MODE === 'dev' ? devMfaEnrolled(db) : verifier.mfaEnrolled?.bind(verifier);
 
   const v1 = express.Router();
+  // Refuses an address after repeated failed sign-ins, before any token work (NFR-SEC-04).
+  v1.use(
+    rateLimit({
+      windowMs: 60_000,
+      limit: config.FAILED_AUTH_PER_MINUTE,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      requestWasSuccessful: (_req, res) => res.statusCode !== 401,
+      skipSuccessfulRequests: true,
+      handler: (_req, _res, next) => next(new AppError(429, 'rate_limited', 'Too many failed sign-ins from this network. Wait a minute and try again.')),
+    }),
+  );
   v1.use(authenticate(verifier));
+  // An account waiting to be deleted (FR-ACC-06) cannot be used, from any device.
+  v1.use(async (_req, res, next) => {
+    try {
+      const gone = await db.col.users.findOne(
+        { _id: res.locals.user.uid, deleteRequestedAt: { $type: 'date' } },
+        { projection: { _id: 1 } },
+      );
+      if (gone) throw new AppError(403, 'account_deleted', 'This account was deleted. Its data is removed within 30 days.');
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
   v1.use(
     rateLimit({
       windowMs: 60_000,
@@ -92,7 +124,19 @@ export function createApp({ config, db, verifier, storage, notify = () => {}, on
       handler: (_req, _res, next) => next(new AppError(429, 'rate_limited', 'Too many requests. Wait a moment and try again.')),
     }),
   );
-  v1.use('/account', accountRoutes(db, config, activity));
+  // Key bundle reads and passphrase changes: the vault's unlock material gets a small budget.
+  v1.use(
+    '/account/keys',
+    rateLimit({
+      windowMs: 60_000,
+      limit: config.AUTH_RATE_LIMIT_PER_MINUTE,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      keyGenerator: (_req, res) => `keys:${res.locals.user.uid}`,
+      handler: (_req, _res, next) => next(new AppError(429, 'rate_limited', 'Too many vault unlock attempts. Wait a minute and try again.')),
+    }),
+  );
+  v1.use('/account', accountRoutes(db, config, activity, mfaEnrolled));
   v1.use('/devices', deviceRoutes(db, notify, activity));
   v1.use('/items', itemRoutes(db, storage, notify, activity));
   v1.use('/uploads', uploadRoutes(db, storage, notify, activity));

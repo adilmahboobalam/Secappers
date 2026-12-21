@@ -1,5 +1,6 @@
 // App state and the actions the screens call.
 import { reactive } from 'vue';
+import { googleIdToken } from './lib/google';
 import { CloudError, RealtimeConnection, SecapperClient, type VaultItem } from '@secapper/cloud';
 import * as offline from './lib/offline';
 import {
@@ -20,7 +21,7 @@ import {
 } from './lib/platform';
 
 export type Screen = 'loading' | 'signIn' | 'setUp' | 'unlock' | 'vault';
-export type Tab = 'files' | 'offline' | 'trash' | 'settings';
+export type Tab = 'files' | 'activity' | 'insights' | 'settings' | 'offline' | 'trash';
 
 export interface Toast {
   id: number;
@@ -41,6 +42,10 @@ export const state = reactive({
   toasts: [] as Toast[],
   /** Shown once after vault setup; the user must confirm they saved it. */
   recoveryKey: null as string | null,
+  /** Bumped when a security alert arrives: the Activity and Insights screens reload. */
+  alertCount: 0,
+  /** FR-FIL-06: uploads and downloads wait before their next piece. */
+  transfersPaused: false,
 });
 
 let client: SecapperClient | null = null;
@@ -72,6 +77,17 @@ export async function attempt<T>(fn: () => Promise<T>): Promise<T | undefined> {
   }
 }
 
+/** Runs an action and says whether it worked (errors are shown as a toast). Use this when the action returns nothing. */
+export async function succeeded(fn: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await fn();
+    return true;
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 'error');
+    return false;
+  }
+}
+
 async function makeClient(settings: AppSettings) {
   client = new SecapperClient({
     settings: { apiUrl: settings.apiUrl, firebaseApiKey },
@@ -90,6 +106,9 @@ async function makeClient(settings: AppSettings) {
     stopRealtime();
     if (state.screen === 'vault') state.screen = 'unlock';
   });
+  state.transfersPaused = client.transfersPaused;
+  client.on('transfersPaused', () => (state.transfersPaused = true));
+  client.on('transfersResumed', () => (state.transfersPaused = false));
   client.on('unlocked', () => {
     startRealtime();
     void runPendingCommands();
@@ -155,6 +174,10 @@ function startRealtime() {
   realtime = new RealtimeConnection(client, {
     onChanges: () => state.changeCount++,
     onCommand: (id, command) => void runCommand(id, command),
+    onAlert: (a) => {
+      state.alertCount++;
+      toast(`Security alert: ${a.summary}`, a.severity === 'high' || a.severity === 'critical' ? 'error' : 'info');
+    },
     // Signed out from another device: the next call is refused and the client forgets the session.
     onSignedOut: () => void cloud().pendingCommands().catch(() => undefined),
     onConnection: (live) => (state.live = live),
@@ -178,6 +201,11 @@ async function runCommand(commandId: string, command: string) {
     await c.acknowledgeCommand(commandId, true).catch(() => undefined);
     await panicLock();
     toast('Another of your devices locked this phone. Unlock with your passphrase.', 'info');
+  } else if (command === 'require_passphrase') {
+    // Unusual activity on the account (FR-AI-03): fingerprint unlock stays off until the passphrase is used.
+    await c.acknowledgeCommand(commandId, true).catch(() => undefined);
+    await panicLock();
+    toast('Secapper saw unusual activity on your account. Enter your vault passphrase to continue.', 'error');
   } else {
     await c.acknowledgeCommand(commandId, false, `This app version does not know "${command}".`).catch(() => undefined);
   }
@@ -210,13 +238,36 @@ export async function changeServer(apiUrl: string) {
   await makeClient(state.settings!);
 }
 
-export async function signIn(email: string, password: string, create: boolean) {
+/** Returns 'mfa' when the authenticator code is needed next (completeMfaSignIn). */
+export async function signIn(email: string, password: string, create: boolean): Promise<'mfa' | void> {
   const c = cloud();
   const r = create ? await c.signUp(email, password) : await c.signIn(email, password);
+  if (r.mfaRequired) return 'mfa';
   if (r.needsEmailVerification) {
     toast('Check your email and open the link to verify your address, then sign in.', 'info');
     return;
   }
+  await route();
+}
+
+export async function signInWithGoogle(): Promise<'mfa' | void> {
+  const r = await cloud().signInWithGoogle(await googleIdToken());
+  if (r.mfaRequired) return 'mfa';
+  await route();
+}
+
+/** FR-ACC-06: the password or Google again, and a code when two-step sign-in is on. */
+export async function deleteAccount(password: string | null, code?: string) {
+  const c = cloud();
+  await c.deleteAccount(password !== null ? { password } : { googleIdToken: await googleIdToken() }, code || undefined);
+  // Nothing of the account stays on the phone.
+  await offline.clearOffline();
+  await forgetVaultKey();
+  await updateSettings({ biometricUnlock: false });
+}
+
+export async function completeMfaSignIn(code: string) {
+  await cloud().completeMfaSignIn(code);
   await route();
 }
 
@@ -227,6 +278,7 @@ export async function setUpVault(passphrase: string) {
 
 export function recoveryKeySaved() {
   state.recoveryKey = null;
+  void cloud().reportPosture({ recoveryKeyConfirmed: true }).catch(() => undefined);
   state.screen = 'vault';
 }
 

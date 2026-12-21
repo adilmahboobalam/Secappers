@@ -64,6 +64,19 @@ public interface IRansomwareProtectionService : IDisposable
     /// </summary>
     Task RefreshMonitoringAsync();
 
+    /// <summary>
+    /// Folders that are not in the folder locker but must be watched too: the cloud Vault folder
+    /// and backed-up folders that sync keeps (FR-RAN-01, FR-RAN-04). Replaces the previous list
+    /// and refreshes the watchers. Ids start with <c>sync:</c>.
+    /// </summary>
+    Task SetSyncFoldersAsync(IReadOnlyList<FolderRecord> folders);
+
+    /// <summary>
+    /// Sync is about to write, move or remove this path (a file or a folder): its own changes are
+    /// not counted as an attack for the next 30 seconds.
+    /// </summary>
+    void IgnoreLocalWrite(string path);
+
     Task<int> LockAllFoldersAsync();
     Task<int> PanicLockAllAsync();
 }

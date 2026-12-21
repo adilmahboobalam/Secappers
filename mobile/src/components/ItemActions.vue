@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
-import { CloudDownload, CloudOff, Eye, History, Loader2, Pencil, RotateCcw, Trash2 } from 'lucide-vue-next';
+import { CloudDownload, CloudOff, Eye, FolderInput, History, KeyRound, Loader2, Lock, LockOpen, Pencil, RotateCcw, Trash2 } from 'lucide-vue-next';
 import type { DeviceInfo, FileVersion } from '@secapper/cloud';
 import ItemIcon from './ItemIcon.vue';
+import MoveSheet from './MoveSheet.vue';
 import PreviewSheet from './PreviewSheet.vue';
 import Sheet from './Sheet.vue';
 import * as offline from '../lib/offline';
@@ -10,9 +11,9 @@ import { formatDate, formatSize } from '../lib/platform';
 import { attempt, cloud, toast, type VaultItem } from '../store';
 
 const props = defineProps<{ item: VaultItem }>();
-const emit = defineEmits<{ close: []; changed: []; open: [] }>();
+const emit = defineEmits<{ close: []; changed: []; open: []; lock: [mode: 'lock' | 'open' | 'change'] }>();
 
-const mode = ref<'menu' | 'rename' | 'versions'>('menu');
+const mode = ref<'menu' | 'rename' | 'versions' | 'move'>('menu');
 const newName = ref(props.item.name);
 const isKept = ref(false);
 const busy = ref(false);
@@ -37,6 +38,26 @@ async function toggleOffline() {
   }
   busy.value = false;
   emit('changed');
+}
+
+/** Locked folder actions need the folder open first. */
+function lockAction(mode: 'change' | 'remove') {
+  if (!cloud().isFolderOpen(props.item.itemId)) {
+    toast('Enter the folder password first.', 'info');
+    return emit('lock', 'open');
+  }
+  if (mode === 'change') return emit('lock', 'change');
+  void removeLock();
+}
+
+async function removeLock() {
+  if (!confirm(`Remove the password from ${props.item.name}? Its files are encrypted with your vault key again.`)) return;
+  busy.value = true;
+  if ((await attempt(() => cloud().removeFolderLock(props.item.itemId))) !== undefined) {
+    toast(`${props.item.name} is an ordinary folder again.`, 'success');
+    emit('changed');
+  }
+  busy.value = false;
 }
 
 async function rename() {
@@ -83,7 +104,8 @@ async function restore(v: FileVersion) {
 </script>
 
 <template>
-  <Sheet :title="mode === 'versions' ? 'Version history' : item.name" @close="emit('close')">
+  <MoveSheet v-if="mode === 'move'" :item="item" @close="mode = 'menu'" @moved="emit('changed')" />
+  <Sheet v-else :title="mode === 'versions' ? 'Version history' : item.name" @close="emit('close')">
     <template v-if="mode === 'menu'">
       <div class="flex items-center gap-3 mb-3">
         <ItemIcon :name="item.name" :folder="!isFile" />
@@ -105,6 +127,20 @@ async function restore(v: FileVersion) {
         </button>
         <button v-if="isFile" class="w-full flex items-center gap-4 py-3.5 text-[15px] heading" @click="showVersions">
           <History class="w-5 h-5 muted" /> Version history
+        </button>
+        <button v-if="!isFile && !item.locked && !item.lockId" class="w-full flex items-center gap-4 py-3.5 text-[15px] heading" @click="emit('lock', 'lock')">
+          <Lock class="w-5 h-5 muted" /> Lock with a password
+        </button>
+        <template v-if="item.locked">
+          <button class="w-full flex items-center gap-4 py-3.5 text-[15px] heading" @click="lockAction('change')">
+            <KeyRound class="w-5 h-5 muted" /> Change folder password
+          </button>
+          <button class="w-full flex items-center gap-4 py-3.5 text-[15px] heading" :disabled="busy" @click="lockAction('remove')">
+            <LockOpen class="w-5 h-5 muted" /> Remove the lock
+          </button>
+        </template>
+        <button class="w-full flex items-center gap-4 py-3.5 text-[15px] heading" @click="mode = 'move'">
+          <FolderInput class="w-5 h-5 muted" /> Move to…
         </button>
         <button class="w-full flex items-center gap-4 py-3.5 text-[15px] heading" @click="mode = 'rename'">
           <Pencil class="w-5 h-5 muted" /> Rename

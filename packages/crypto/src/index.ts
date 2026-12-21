@@ -408,3 +408,74 @@ export async function openSealed(recipientPrivate: Bytes, recipientPublic: Bytes
   }
   return envelopeOpen(key, sealed.subarray(65), aad);
 }
+
+// ---- Locked folders (spec 6) ----------------------------------------------------
+
+export interface FolderLock {
+  kdf: KdfParams;
+  wrappedFolderKey: string;
+  sealedFolderKey: string;
+}
+
+const lockKdf = (): KdfParams => ({ ...DEFAULT_KDF, salt: toBase64Url(randomBytes(16)) });
+
+/** A new folder key, wrapped with the folder password and sealed to the recovery public key. */
+export async function createFolderLock(folderId: string, password: string, recoveryPublicKey: string): Promise<{ lock: FolderLock; folderKey: Bytes }> {
+  const folderKey = randomBytes(32);
+  const sealed = await sealToPublicKey(fromBase64Url(recoveryPublicKey), folderKey, AAD.folderKeySeal(folderId));
+  const lock = await relockFolder(folderId, folderKey, password, toBase64Url(sealed));
+  return { lock, folderKey };
+}
+
+/** The same folder key under a new password; the recovery copy stays as it is. */
+export async function relockFolder(folderId: string, folderKey: Bytes, password: string, sealedFolderKey: string): Promise<FolderLock> {
+  const kdf = lockKdf();
+  const kek = await deriveKek(password, kdf);
+  return {
+    kdf,
+    wrappedFolderKey: toBase64Url(await envelopeSeal(kek, folderKey, AAD.folderKeyWrap(folderId))),
+    sealedFolderKey,
+  };
+}
+
+/** Opens a locked folder with its password. Throws DecryptError for a wrong password. */
+export async function openFolderLock(folderId: string, lock: FolderLock, password: string): Promise<Bytes> {
+  const kek = await deriveKek(password, lock.kdf);
+  return envelopeOpen(kek, fromBase64Url(lock.wrappedFolderKey), AAD.folderKeyWrap(folderId));
+}
+
+/** The recovery key pair, opened with the recovery key (spec 4.4). */
+export async function openRecoveryKeyPair(userId: string, bundle: KeyBundle, recoveryKeyText: string) {
+  const rk = await parseRecoveryKey(recoveryKeyText);
+  const rkek = await deriveRecoveryKek(rk);
+  const privateRaw = await envelopeOpen(rkek, fromBase64Url(bundle.wrappedRecoveryPrivateKey), AAD.recoveryPrivWrap(userId));
+  return { privateRaw, publicRaw: fromBase64Url(bundle.recoveryPublicKey) };
+}
+
+/** Opens a locked folder with the recovery key pair (forgotten folder password, FR-LCK-05). */
+export async function openFolderWithRecovery(folderId: string, lock: FolderLock, pair: { privateRaw: Bytes; publicRaw: Bytes }): Promise<Bytes> {
+  return openSealed(pair.privateRaw, pair.publicRaw, fromBase64Url(lock.sealedFolderKey), AAD.folderKeySeal(folderId));
+}
+
+/**
+ * A new recovery key for an open vault (FR-VLT-07): a new key and key pair, the master key
+ * wrapped again, and every locked folder key sealed to the new public key.
+ */
+export async function replaceRecoveryKey(userId: string, masterKey: Bytes, folderKeys: { itemId: string; folderKey: Bytes }[]) {
+  const recoveryKey = randomBytes(32);
+  const rkek = await deriveRecoveryKek(recoveryKey);
+  const pair = await generateP256();
+  const sealedFolderKeys = [];
+  for (const f of folderKeys) {
+    sealedFolderKeys.push({ itemId: f.itemId, sealedFolderKey: toBase64Url(await sealToPublicKey(pair.publicRaw, f.folderKey, AAD.folderKeySeal(f.itemId))) });
+  }
+  return {
+    request: {
+      wrappedMasterKeyRecovery: toBase64Url(await envelopeSeal(rkek, masterKey, AAD.mkRecoveryWrap(userId))),
+      recoveryPublicKey: toBase64Url(pair.publicRaw),
+      wrappedRecoveryPrivateKey: toBase64Url(await envelopeSeal(rkek, pair.privateRaw, AAD.recoveryPrivWrap(userId))),
+      sealedFolderKeys,
+    },
+    recoveryKeyText: await formatRecoveryKey(recoveryKey),
+  };
+}

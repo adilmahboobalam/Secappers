@@ -44,7 +44,10 @@ const config = loadConfig({
   STORAGE_MODE: 'local',
   LOCAL_STORAGE_DIR: blobDir,
   LOCAL_STORAGE_SECRET: secret,
-  RATE_LIMIT_PER_MINUTE: '600',
+  RATE_LIMIT_PER_MINUTE: process.env.RATE_LIMIT_PER_MINUTE ?? '600',
+  // Test suites sign in many times from one address; production keeps the default of 10.
+  AUTH_RATE_LIMIT_PER_MINUTE: process.env.AUTH_RATE_LIMIT_PER_MINUTE ?? '300',
+  FAILED_AUTH_PER_MINUTE: process.env.FAILED_AUTH_PER_MINUTE ?? '300',
 });
 const db = await connectDatabase(config.MONGODB_URI, config.MONGODB_DB);
 const verifier = createDevVerifier(secret);

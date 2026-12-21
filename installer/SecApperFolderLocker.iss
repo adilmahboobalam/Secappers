@@ -2,7 +2,7 @@
 ; Offline Windows Folder Security & Ransomware Protection
 
 #define MyAppName "SecApper Folder Locker"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "SecApper Cybersecurity"
 #define MyAppExeName "SecApper.FolderLocker.exe"
 #define MyAppAssocName "SecApper Protected Folder"
@@ -16,7 +16,7 @@ DefaultDirName={autopf}\SecApper Folder Locker
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 OutputDir=..\installer\output
-OutputBaseFilename=SecApperFolderLockerSetup_v1.1.0
+OutputBaseFilename=SecApperFolderLockerSetup_v{#MyAppVersion}
 SetupIconFile=..\src\SecApper.FolderLocker\Resources\app.ico
 Compression=lzma2/ultra64
 SolidCompression=yes

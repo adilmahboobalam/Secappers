@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
 import { signDevToken } from '../src/auth.js';
 import { SECRET, client, encName, envelope, keyBundle, signedUpClient, startServer, uploadFile, type TestServer } from './helpers.js';
+import { sweepDeletedAccounts } from '../src/retention.js';
 
 let server: TestServer;
 before(async () => {
@@ -122,7 +123,27 @@ describe('account and keys', () => {
     const old = client(server, c.uid, { authTime: Math.floor(Date.now() / 1000) - 3600 });
     assert.equal((await old.call('DELETE', '/v1/account')).body.error.code, 'recent_sign_in_required');
     assert.equal((await c.call('DELETE', '/v1/account')).status, 202);
-    assert.equal((await c.call('GET', '/v1/changes?since=0')).body.error.code, 'device_revoked');
+    assert.equal((await c.call('GET', '/v1/changes?since=0')).body.error.code, 'account_deleted');
+  });
+
+  test('a deleted account cannot be used, and the clean-up removes all its data and files', async () => {
+    const c = await signedUpClient(server);
+    const up = await uploadFile(c, { size: 1000 });
+    assert.equal(up.done?.status, 200);
+    const other = client(server, c.uid); // another device's token for the same account
+    assert.equal((await c.call('DELETE', '/v1/account')).status, 202);
+    const res = await other.call('GET', '/v1/account');
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'account_deleted');
+    assert.equal((await other.call('POST', '/v1/account', {})).body.error.code, 'account_deleted');
+
+    assert.ok((await sweepDeletedAccounts(server.db, server.storage)) >= 1);
+    assert.equal(await server.db.col.users.countDocuments({ _id: c.uid }), 0);
+    assert.equal(await server.db.col.items.countDocuments({ userId: c.uid }), 0);
+    assert.equal(await server.db.col.versions.countDocuments({ userId: c.uid }), 0);
+    assert.equal(await server.db.col.devices.countDocuments({ userId: c.uid }), 0);
+    // The same sign-in can start again with an empty account.
+    assert.equal((await other.call('POST', '/v1/account', {})).status, 201);
   });
 });
 

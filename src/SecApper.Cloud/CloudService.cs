@@ -8,14 +8,20 @@ using SecApper.Crypto;
 
 namespace SecApper.Cloud;
 
-public sealed record CloudStatus(bool SignedIn, string? Email, bool VaultSetUp, bool VaultUnlocked, string ApiUrl, bool UsesFirebase);
+public sealed record CloudStatus(bool SignedIn, string? Email, bool VaultSetUp, bool VaultUnlocked, string ApiUrl, bool UsesFirebase, bool UsesGoogle = false);
 
-public sealed record SignInResult(bool SignedIn, bool NeedsEmailVerification, bool VaultSetUp);
+public sealed record SignInResult(bool SignedIn, bool NeedsEmailVerification, bool VaultSetUp, bool MfaRequired = false);
+
+/// <summary>What to show while turning on two-step sign-in: the key and an otpauth:// link with it.</summary>
+public sealed record MfaSetup(string SecretKey, string OtpauthUrl, int CodeLength);
 
 public sealed record VaultItem(
     string ItemId, string? ParentId, string Type, string Name, bool NameUnreadable,
     long Size, string? CurrentVersionId, DateTimeOffset UpdatedAt, DateTimeOffset? DeletedAt,
-    string? DedupHash = null);
+    string? DedupHash = null,
+    string? LockId = null,
+    bool Locked = false,
+    bool Sealed = false);
 
 /// <summary>A version that finished uploading.</summary>
 public sealed record UploadedVersion(string ItemId, string VersionId, long Size, string DedupHash);
@@ -36,6 +42,8 @@ public sealed partial class CloudService : IDisposable
     private byte[]? _masterKey;
     private Subkeys? _subkeys;
     private bool? _vaultSetUp;
+    private PendingMfa? _pendingMfa;
+    private TotpEnrollment? _mfaEnrollment;
 
     public CloudService(CloudSettings settings, HttpClient http, ISessionStore store, string deviceName, string appVersion)
     {
@@ -81,7 +89,7 @@ public sealed partial class CloudService : IDisposable
                 // Offline: report what is known.
             }
         }
-        return new CloudStatus(IsSignedIn, _session?.Email, _vaultSetUp ?? false, IsUnlocked, _settings.ApiBaseUrl, _settings.UsesFirebase);
+        return new CloudStatus(IsSignedIn, _session?.Email, _vaultSetUp ?? false, IsUnlocked, _settings.ApiBaseUrl, _settings.UsesFirebase, _settings.UsesGoogle);
     }
 
     public async Task<SignInResult> SignUpAsync(string email, string password, CancellationToken ct = default)
@@ -96,10 +104,108 @@ public sealed partial class CloudService : IDisposable
         return await CompleteSignInAsync(auth, ct);
     }
 
-    public async Task<SignInResult> SignInAsync(string email, string password, CancellationToken ct = default) =>
-        await CompleteSignInAsync(await _auth.SignInAsync(email, password, ct), ct);
+    public async Task<SignInResult> SignInAsync(string email, string password, CancellationToken ct = default)
+    {
+        var step = await _auth.SignInAsync(email, password, ct);
+        if (step.Pending is { } pending)
+        {
+            _pendingMfa = pending;
+            return new SignInResult(false, false, false, MfaRequired: true);
+        }
+        return await CompleteSignInAsync(step.Result!, ct);
+    }
+
+    public bool UsesGoogle => _settings.UsesGoogle;
+
+    /// <summary>Sign in with Google (FR-ACC-02): the browser opens Google's page; the result is like a password sign-in.</summary>
+    public async Task<SignInResult> SignInWithGoogleAsync(HttpClient http, Action<string>? openBrowser = null, CancellationToken ct = default)
+    {
+        string idToken = await GoogleSignIn.GetIdTokenAsync(http, _settings, openBrowser, ct);
+        var step = await _auth.SignInWithGoogleAsync(idToken, ct);
+        if (step.Pending is { } pending)
+        {
+            _pendingMfa = pending;
+            return new SignInResult(false, false, false, MfaRequired: true);
+        }
+        return await CompleteSignInAsync(step.Result!, ct);
+    }
+
+    /// <summary>Second sign-in step (FR-ACC-04): the code from the authenticator app.</summary>
+    public async Task<SignInResult> CompleteMfaSignInAsync(string code, CancellationToken ct = default)
+    {
+        var pending = _pendingMfa ?? throw new AuthException("Sign in with your password again.", "mfa_expired");
+        var auth = await _auth.FinishMfaSignInAsync(pending, code, ct);
+        _pendingMfa = null;
+        return await CompleteSignInAsync(auth, ct);
+    }
+
+    /// <summary>Starts turning on two-step sign-in. Show the key, then call FinishMfaEnrollmentAsync with a code.</summary>
+    public async Task<MfaSetup> StartMfaEnrollmentAsync(CancellationToken ct = default)
+    {
+        RequireSignedIn();
+        var e = await _auth.StartMfaEnrollmentAsync(await IdTokenAsync(ct), ct);
+        _mfaEnrollment = e;
+        string url = $"otpauth://totp/Secapper:{Uri.EscapeDataString(_session!.Email)}?secret={e.SecretKey}&issuer=Secapper&digits={e.CodeLength}&period={e.PeriodSeconds}";
+        return new MfaSetup(e.SecretKey, url, e.CodeLength);
+    }
+
+    public async Task FinishMfaEnrollmentAsync(string code, CancellationToken ct = default)
+    {
+        var e = _mfaEnrollment ?? throw new AuthException("Start setting up two-step sign-in again.", "mfa_expired");
+        var auth = await _auth.FinishMfaEnrollmentAsync(await IdTokenAsync(ct), _session!.Email, e.SessionInfo, code, ct);
+        _mfaEnrollment = null;
+        AdoptTokens(auth);
+        await CallAsync(HttpMethod.Get, "/v1/account", needsDevice: false, ct: ct); // the server records the change
+    }
+
+    /// <summary>Turns two-step sign-in off; needs the password and a current code again.</summary>
+    public async Task DisableMfaAsync(string password, string code, CancellationToken ct = default)
+    {
+        RequireSignedIn();
+        var step = await _auth.SignInAsync(_session!.Email, password, ct);
+        if (step.Pending is not { } pending) throw new AuthException("Two-step sign-in is already off.", "mfa_off");
+        var fresh = await _auth.FinishMfaSignInAsync(pending, code, ct);
+        AdoptTokens(await _auth.WithdrawMfaAsync(fresh.IdToken, _session.Email, pending.EnrollmentId, ct));
+        await CallAsync(HttpMethod.Get, "/v1/account", needsDevice: false, ct: ct);
+    }
+
+    private void AdoptTokens(AuthResult auth)
+    {
+        _session!.IdToken = auth.IdToken;
+        _session.RefreshToken = auth.RefreshToken ?? _session.RefreshToken;
+        _session.IdTokenExpiresAt = auth.ExpiresAt;
+        _store.Save(_session);
+    }
 
     public Task SendPasswordResetAsync(string email, CancellationToken ct = default) => _auth.SendPasswordResetAsync(email, ct);
+
+    /// <summary>
+    /// Deletes the account (FR-ACC-06). The server signs out every device now and deletes all data
+    /// and stored files within 30 days. Needs a fresh sign-in: the password (or Google, when
+    /// <paramref name="password"/> is null), and a code if two-step sign-in is on.
+    /// </summary>
+    public async Task DeleteAccountAsync(string? password, string? code, HttpClient? http = null, CancellationToken ct = default)
+    {
+        RequireSignedIn();
+        SignInStep step = password is not null
+            ? await _auth.SignInAsync(_session!.Email, password, ct)
+            : await _auth.SignInWithGoogleAsync(await GoogleSignIn.GetIdTokenAsync(http ?? new HttpClient(), _settings, null, ct), ct);
+        AuthResult fresh;
+        if (step.Pending is { } pending)
+        {
+            if (string.IsNullOrWhiteSpace(code)) throw new AuthException("Enter the code from your authenticator app too.", "mfa_required");
+            fresh = await _auth.FinishMfaSignInAsync(pending, code, ct);
+        }
+        else fresh = step.Result!;
+        if (fresh.UserId != _session!.UserId) throw new AuthException("That is a different account.", "wrong_account");
+        AdoptTokens(fresh);
+        await CallAsync(HttpMethod.Delete, "/v1/account", needsDevice: false, ct: ct);
+        LockVault();
+        _session = null;
+        _vaultSetUp = null;
+        _store.Clear();
+        SignedOut?.Invoke();
+    }
 
     private async Task<SignInResult> CompleteSignInAsync(AuthResult auth, CancellationToken ct)
     {
@@ -272,6 +378,7 @@ public sealed partial class CloudService : IDisposable
 
     private void ClearKeysInMemory()
     {
+        CloseAllFolders();
         if (_masterKey is not null) CryptographicOperations.ZeroMemory(_masterKey);
         if (_subkeys is not null)
         {
@@ -285,6 +392,7 @@ public sealed partial class CloudService : IDisposable
 
     private void SetKeys(byte[] masterKey)
     {
+        NoteUse();
         bool wasLocked = _masterKey is null;
         if (_masterKey is not null && !ReferenceEquals(_masterKey, masterKey)) ClearKeysInMemory();
         _masterKey = masterKey;
@@ -317,6 +425,8 @@ public sealed partial class CloudService : IDisposable
     {
         if (passphrase.Length < 10)
             throw new AuthException("Use a vault passphrase of at least 10 characters. A few random words work well.", "weak_passphrase");
+        if (CommonPassphrases.IsCommon(passphrase))
+            throw new AuthException("That passphrase is too common and easy to guess. A few random words work well.", "weak_passphrase");
     }
 
     // ---- Files and folders ------------------------------------------------------
@@ -331,7 +441,7 @@ public sealed partial class CloudService : IDisposable
             string q = trashed ? "?trashed=true" : parentId is null ? "?" : $"?parentId={parentId}";
             if (cursor is not null) q += $"&cursor={cursor}";
             var page = (await CallAsync(HttpMethod.Get, $"/v1/items{q}&limit=500".Replace("?&", "?"), ct: ct))!.Value;
-            foreach (var i in page.GetProperty("data").EnumerateArray()) items.Add(ToItem(i, keys));
+            foreach (var i in page.GetProperty("data").EnumerateArray()) items.Add(ItemFrom(i));
             cursor = page.GetProperty("nextCursor").GetString();
         } while (cursor is not null);
         return items
@@ -342,20 +452,20 @@ public sealed partial class CloudService : IDisposable
 
     public async Task<VaultItem> CreateFolderAsync(string? parentId, string name, CancellationToken ct = default)
     {
-        var keys = RequireUnlocked();
         name = CheckName(name);
+        var keys = KeysFor(await ContextOfAsync(parentId, ct));
         string itemId = Guid.NewGuid().ToString();
         var json = await CallAsync(HttpMethod.Post, "/v1/items/folders",
             new { itemId, parentId, encName = FileCrypto.EncryptName(keys.MetadataKey, itemId, name) }, ct: ct);
-        return ToItem(json!.Value, keys);
+        return ItemFrom(json!.Value);
     }
 
     public async Task<VaultItem> RenameAsync(string itemId, string newName, CancellationToken ct = default)
     {
-        var keys = RequireUnlocked();
+        var keys = KeysFor(await LockIdOfAsync(itemId, ct));
         var json = await CallAsync(HttpMethod.Patch, $"/v1/items/{itemId}",
             new { encName = FileCrypto.EncryptName(keys.MetadataKey, itemId, CheckName(newName)) }, ct: ct);
-        return ToItem(json!.Value, keys);
+        return ItemFrom(json!.Value);
     }
 
     public async Task TrashAsync(string itemId, CancellationToken ct = default)
@@ -379,10 +489,10 @@ public sealed partial class CloudService : IDisposable
     /// <summary>Encrypts a local file and uploads it as a new vault file.</summary>
     public async Task<VaultItem> UploadFileAsync(string localPath, string? parentId, IProgress<TransferProgress>? progress = null, CancellationToken ct = default)
     {
-        var keys = RequireUnlocked();
+        RequireUnlocked();
         var uploaded = await UploadNewFileAsync(localPath, parentId, Path.GetFileName(localPath), progress, ct);
         var item = await CallAsync(HttpMethod.Get, $"/v1/items/{uploaded.ItemId}", ct: ct);
-        return ToItem(item!.Value, keys);
+        return ItemFrom(item!.Value);
     }
 
     /// <summary>Uploads a local file as a new vault file named <paramref name="name"/>.</summary>
@@ -418,7 +528,8 @@ public sealed partial class CloudService : IDisposable
         string localPath, string itemId, string? parentId, string? name, string? baseVersionId,
         IProgress<TransferProgress>? progress, CancellationToken ct)
     {
-        var keys = RequireUnlocked();
+        RequireUnlocked();
+        var keys = KeysFor(baseVersionId is null ? await ContextOfAsync(parentId, ct) : await LockIdOfAsync(itemId, ct));
         string versionId = Guid.NewGuid().ToString();
         byte[] fileKey = FileCrypto.NewFileKey();
         try
@@ -464,7 +575,7 @@ public sealed partial class CloudService : IDisposable
                     links = ReadLinks((await CallAsync(HttpMethod.Get, $"/v1/uploads/{uploadId}", ct: ct))!.Value);
                     url = links[index];
                 }
-                await _api.PutChunkAsync(url, sealedChunk, ct);
+                await PieceAsync(() => _api.PutChunkAsync(url, sealedChunk, ct), ct);
                 progress?.Report(new TransferProgress(itemId, ++done, chunkCount));
             }
 
@@ -492,7 +603,8 @@ public sealed partial class CloudService : IDisposable
     /// </summary>
     public async Task DownloadVersionAsync(string itemId, string versionId, string destinationPath, IProgress<TransferProgress>? progress = null, CancellationToken ct = default)
     {
-        var keys = RequireUnlocked();
+        RequireUnlocked();
+        var keys = KeysFor(await LockIdOfAsync(itemId, ct)); // a closed locked folder: stop before downloading
         string tmp = destinationPath + ".secapper-download";
         byte[]? fileKey = null;
         try
@@ -512,7 +624,8 @@ public sealed partial class CloudService : IDisposable
                     foreach (var link in page.GetProperty("chunks").EnumerateArray())
                     {
                         int index = link.GetProperty("index").GetInt32();
-                        byte[] sealedChunk = await _api.GetChunkAsync(link.GetProperty("url").GetString()!, ct);
+                        string chunkUrl = link.GetProperty("url").GetString()!;
+                        byte[] sealedChunk = await PieceAsync(() => _api.GetChunkAsync(chunkUrl, ct), ct);
                         byte[] plain = FileCrypto.DecryptChunk(fileKey, chunksVersionId, index, index == count - 1, sealedChunk);
                         await output.WriteAsync(plain, ct);
                         written += plain.Length;
@@ -550,20 +663,25 @@ public sealed partial class CloudService : IDisposable
         return name;
     }
 
-    private static VaultItem ToItem(JsonElement i, Subkeys keys)
+    /// <summary><paramref name="keys"/> is null for an item of a locked folder that is not open: its name stays hidden.</summary>
+    private static VaultItem ToItem(JsonElement i, Subkeys? keys)
     {
         string itemId = i.GetProperty("itemId").GetString()!;
-        string name;
+        string name = "Locked";
         bool unreadable = false;
-        try
+        if (keys is not null)
         {
-            name = FileCrypto.DecryptName(keys.MetadataKey, itemId, i.GetProperty("encName").GetString()!);
+            try
+            {
+                name = FileCrypto.DecryptName(keys.MetadataKey, itemId, i.GetProperty("encName").GetString()!);
+            }
+            catch (Exception ex) when (ex is DecryptException or FormatException)
+            {
+                name = "(name cannot be decrypted)";
+                unreadable = true;
+            }
         }
-        catch (Exception ex) when (ex is DecryptException or FormatException)
-        {
-            name = "(name cannot be decrypted)";
-            unreadable = true;
-        }
+        string? lockId = i.TryGetProperty("lockId", out var l) && l.ValueKind == JsonValueKind.String ? l.GetString() : null;
         var version = i.TryGetProperty("currentVersion", out var v) ? v : (JsonElement?)null;
         return new VaultItem(
             itemId,
@@ -575,7 +693,10 @@ public sealed partial class CloudService : IDisposable
             version?.GetProperty("versionId").GetString(),
             i.GetProperty("updatedAt").GetDateTimeOffset(),
             i.GetProperty("deletedAt").ValueKind == JsonValueKind.Null ? null : i.GetProperty("deletedAt").GetDateTimeOffset(),
-            version is { } cv && cv.TryGetProperty("dedupHash", out var dh) ? dh.GetString() : null);
+            version is { } cv && cv.TryGetProperty("dedupHash", out var dh) ? dh.GetString() : null,
+            lockId,
+            i.TryGetProperty("lock", out var lk) && lk.ValueKind == JsonValueKind.Object,
+            keys is null);
     }
 
     private void RequireSignedIn()

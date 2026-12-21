@@ -7,7 +7,7 @@ import { requireDevice } from '../auth.js';
 import type { Database, ItemDoc, UploadDoc, VersionDoc } from '../db.js';
 import { AppError } from '../errors.js';
 import type { ActivityLog } from '../activity.js';
-import { checkParent, recordChange, versionToApi } from '../feed.js';
+import { checkParent, lockContext, recordChange, versionToApi } from '../feed.js';
 import { pruneVersions } from '../retention.js';
 import {
   CHUNK_SIZE,
@@ -183,7 +183,7 @@ export function uploadRoutes(db: Database, storage: BlobStorage, notify: Notifie
         await checkParent(db, uid, u.parentId, session);
         seq = await recordChange(db, session, uid, u.itemId, 'create', deviceId);
         const item: ItemDoc = {
-          _id: u.itemId, userId: uid, parentId: u.parentId, type: 'file', encName: u.encName!, lockId: null,
+          _id: u.itemId, userId: uid, parentId: u.parentId, type: 'file', encName: u.encName!, lockId: await lockContext(db, uid, u.parentId, session),
           currentVersionId: u.versionId, size: u.size, seq, deletedAt: null, purgeAfter: null, createdAt: now, updatedAt: now,
         };
         await db.col.items.insertOne(item, { session });

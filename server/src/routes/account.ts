@@ -30,7 +30,12 @@ function accountToApi(u: UserDoc) {
   };
 }
 
-export function accountRoutes(db: Database, config: Config, activity: ActivityLog): Router {
+export function accountRoutes(
+  db: Database,
+  config: Config,
+  activity: ActivityLog,
+  mfaEnrolled?: (uid: string) => Promise<boolean>,
+): Router {
   const r = Router();
 
   const loadUser = async (uid: string) => {
@@ -67,7 +72,20 @@ export function accountRoutes(db: Database, config: Config, activity: ActivityLo
   });
 
   r.get('/', async (_req, res) => {
-    res.json(accountToApi(await loadUser(res.locals.user.uid)));
+    let user = await loadUser(res.locals.user.uid);
+    // Two-step sign-in is turned on and off with the sign-in provider; keep our copy in step.
+    if (mfaEnrolled) {
+      const on = await mfaEnrolled(user._id).catch(() => user.mfaEnabled);
+      if (on !== user.mfaEnabled) {
+        user = (await db.col.users.findOneAndUpdate(
+          { _id: user._id },
+          { $set: { mfaEnabled: on, updatedAt: new Date() } },
+          { returnDocument: 'after' },
+        ))!;
+        await activity.fromRequest(res, 'mfa_changed');
+      }
+    }
+    res.json(accountToApi(user));
   });
 
   r.patch('/', async (req, res) => {

@@ -1,7 +1,7 @@
 # Secapper 2.0
 
 <p align="center">
-  <img src="src/SecApper.FolderLocker/Resources/logo.png" alt="Secapper logo" width="200" />
+  <img src="src/assets/branding/secapper-logo.png" alt="Secapper: Secure your world" width="480" />
 </p>
 
 <p align="center">
@@ -18,18 +18,44 @@ back after an attack.
 **Team:** Muhammad Adil, Muhammad Umair Makki · **Supervisor:** Ms. Rabia Asif (Lecturer) ·
 **FYP Coordinator:** Mr. Muhammad Irfan Akram
 
+## Project status
+
+Version **2.0.0**. All nine phases (0 to 8) are built, and every automated test passes.
+
+| Phase | Work | Status |
+|---|---|---|
+| 0 | Clean-up of the existing folder locker, repository, CI | Done |
+| 1 | Requirements (SRS), design, API and encryption specification | Done |
+| 2 | API server: accounts, devices, items, uploads | Done |
+| 3 | Encryption libraries (C# and TypeScript), desktop cloud vault | Done |
+| 4 | Sync engine, versions, trash, realtime updates | Done |
+| 5 | Android app | Done |
+| 6 | AI module: activity, alerts, security score, storage report, organiser | Done |
+| 7 | Security hardening: two-step sign-in, rate limits, performance | Done |
+| 8 | Report and release: last required features, documents, presentation | Code and documents done; release builds left |
+
+What is left before final submission:
+
+- Build the Windows installer and the signed Android APK ([release guide](docs/release/RELEASE.md)).
+- Deploy the server to Azure, Firebase and MongoDB Atlas, and add the Google sign-in keys.
+- Test the Android build on a phone, including sharing files into Secapper.
+- Record the demo video ([demo script](docs/demo-script.md)), and fill the screenshot markers in
+  the [final report](docs/report/report.md).
+
 ## What it does
 
 | Area | Features |
 |---|---|
-| Account | Email and password, Sign in with Google (when configured), email verification, password reset, two-step sign-in with an authenticator app, devices list with remote sign-out and Panic Lock, account deletion |
-| Vault | End-to-end encryption (AES-256-GCM, Argon2id, ECDH P-256 for the recovery key), vault passphrase, one-time recovery key that can be replaced, upload, folders, rename, move, previews, version history, 30-day trash |
+| Account | Email and password, Sign in with Google (when configured), email verification, password reset, two-step sign-in with an authenticator app, account deletion |
+| Vault | End-to-end encryption (AES-256-GCM, Argon2id, ECDH P-256 for the recovery key), vault passphrase (common ones are refused), change passphrase, recovery key checked by typing it back and replaceable, auto-lock after 1 to 120 idle minutes |
+| Files | Upload, folders, rename, move, search, sort and filter by type, previews, version history, 30-day trash, pause and resume of transfers with retry on a bad connection |
 | Locked folders | A second password on any vault folder, its own key, opened with the password or the recovery key, closes after 5 idle minutes, never kept on PCs while closed |
 | Sync | A Vault folder on each PC kept in step with the cloud, folder backups, conflict copies, realtime updates, pause; offline copies on the phone with "Only on Wi-Fi" |
+| Devices | List with type, version, last active and country; rename, remote sign-out and Panic Lock |
 | Windows protection | NTFS folder locking with a master PIN, Explorer double-click unlock, tray and Panic Lock, recovery center, signed auto-updates |
-| Ransomware | Detection of mass encryption and renaming, automatic lockdown and sync pause, alerts on the other devices, restore of the files changed during the attack, a safe attack simulation |
-| AI and insights | Activity log with CSV export, unusual-activity alerts (per-user Isolation Forest, or built-in rules), security score and recommendations, storage report, file organiser, each feature can be turned off |
-| Android | Fingerprint unlock, upload, preview, share, offline copies, locked folders, screenshots blocked |
+| Ransomware | Detection of mass encryption and renaming in 0.25 s, automatic lockdown and sync pause, alerts on the other devices, restore of the files changed during the attack, a safe attack simulation; also watches the synced Vault and backup folders |
+| AI and insights | Activity log with CSV export, unusual-activity alerts (per-user Isolation Forest, or built-in rules), security score and recommendations, storage report, file organiser; each feature can be turned off |
+| Android | Fingerprint unlock, photos, camera and file upload, preview, share out and share into Secapper, offline copies, locked folders, screenshots blocked |
 
 ## How it fits together
 
@@ -45,23 +71,26 @@ back after an attack.
 | [`packages/cloud`](packages/cloud/README.md) | TypeScript client for the API, used by the phone |
 | [`packages/organiser`](packages/organiser) | On-device file organiser rules |
 | [`ai/`](ai/README.md) | Python AI service: unusual-activity model and the ransomware classifier's training |
-| [`docs/`](docs) | Requirements, design, API, test reports, manual, report and release guide |
+| [`docs/`](docs) | Requirements, design, API, test reports, manual, report, presentation and release guide |
 | [`installer/`](installer) | Inno Setup script for the Windows installer |
 | [`tools/release`](tools/release) | Update-manifest signing tool |
+| [`tools/demo`](tools/demo) | Script that scrambles a test folder for the ransomware demo |
 
 ## Documents
 
 | Document | |
 |---|---|
 | [User manual](docs/user-manual.md) | How to use Secapper on Windows and Android |
+| [Final report](docs/report/report.md) | The FYP report |
+| [Presentation](docs/report/Secapper-presentation.pptx) | 17 slides with speaker notes ([outline](docs/report/presentation-outline.md)) |
+| [Demo script](docs/demo-script.md) | Step by step live demo |
 | [Deployment and release guide](docs/release/RELEASE.md) | Cloud services, server, keys, installer, signed APK, updates |
 | [Software requirements (SRS)](docs/srs/SRS.md) | Requirements and use cases |
 | [Architecture](docs/design/architecture.md) and [encryption specification](docs/design/encryption-spec.md) | Design |
 | [API (OpenAPI)](docs/api/openapi.yaml) | Every endpoint |
 | [Test report](docs/testing/test-report.md) and [security review](docs/testing/security-review.md) | Results |
-| [FYP report](docs/report) | Final report and presentation |
 | [Development plan](docs/DEVELOPMENT_PLAN.md) | Phases 0 to 8 and what changed |
-| [Diagrams](docs/diagrams/README.md) | System, encryption, sync and ransomware diagrams |
+| [Diagrams](docs/diagrams/README.md) | System, encryption, sync, ransomware and phase diagrams |
 | [Folder Locker README](docs/folder-locker.md) | The Windows folder locker in detail |
 
 ## Run it on one PC
@@ -76,8 +105,8 @@ npm ci
 cd server; npm ci; npm run dev:local
 ```
 
-The server listens on `http://localhost:8080`. In a second terminal, build the screens and start
-the Windows app:
+The server listens on `http://localhost:8080` (set `$env:PORT` to change it). In a second
+terminal, build the screens and start the Windows app:
 
 ```powershell
 npm run build
@@ -94,16 +123,31 @@ and open `http://localhost:5174`. To run it on a phone, see [mobile/README.md](m
 
 ## Test it
 
-```powershell
-cd server; npm test                                  # API: 56 tests, in-memory MongoDB
-cd packages\crypto; npm test                         # encryption library and test vectors
-dotnet test SecApperFolderLocker.sln                 # desktop, encryption, cloud, sync
-cd ai; .venv\Scripts\python -m pytest                # AI service
-```
+| Suite | Command | Tests |
+|---|---|---|
+| Desktop app | `dotnet test src\SecApper.FolderLocker.Tests` | 78 |
+| API server | `cd server; npm test` | 56 |
+| Desktop cloud client | `dotnet test src\SecApper.Cloud.Tests` | 27 |
+| Encryption, C# | `dotnet test src\SecApper.Crypto.Tests` | 16 |
+| Encryption, TypeScript | `cd packages\crypto; npm test` | 15 |
+| Cloud client, TypeScript | `cd packages\cloud; npm test` | 12 |
+| Sync engine | `dotnet test src\SecApper.Sync.Tests` | 12 |
+| AI service | `cd ai; .venv\Scripts\python -m pytest` | 11 |
+| File organiser | `cd packages\organiser; npm test` | 2 |
+| **Total** | | **229, all passing** |
 
 The cloud and sync tests that talk to a server run when `SECAPPER_TEST_API_URL` points at a
 running development server (for example `http://localhost:8080`); otherwise they are skipped.
-Results and coverage are in [docs/testing/test-report.md](docs/testing/test-report.md).
+Results, coverage and performance are in [docs/testing/test-report.md](docs/testing/test-report.md).
+
+Some measured results:
+
+| Target | Result |
+|---|---|
+| Open the vault on a PC in under 2 s | 0.33 s |
+| API answers 95% of requests in under 300 ms with 50 users at once | 234 ms |
+| Detect and stop ransomware in under 5 s | 0.25 s |
+| Desktop app idle CPU under 2% | 0.07% |
 
 ## Build for release
 
@@ -123,6 +167,15 @@ and the signed Android APK.
 
 See [docs/testing/security-review.md](docs/testing/security-review.md) for the threat review and
 open items.
+
+## Known limitations
+
+- A changed file is uploaded again in full, as a new version; uploading only the changed pieces
+  is future work.
+- Push notifications to phones are not built yet.
+- The AI models are trained on simulated data.
+- Four dependency upgrades are open: mongodb, zod and firebase-admin on the server, SQLitePCLRaw
+  on the desktop.
 
 ## License
 
